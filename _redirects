@@ -2,3 +2,5 @@
 /portal /portal360 301
 /capas.html /portal360 301
 /capas /portal360 301
+/qa/* /404 404
+/db/* /404 404
