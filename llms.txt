@@ -10,7 +10,7 @@ Datos clave:
 - Domicilio: Calle OE1C S5-213, Santa María, Tumbaco, Quito, Pichincha 170184, Ecuador
 - Contacto: esteban@cruztrd.com · +593 98 801 1913 (también WhatsApp)
 - Servicios: consultoría, diseño, desarrollo, integración con IA, despliegue y mantenimiento de apps a la medida
-- Producto propio: Declárame, app de autogestión tributaria para personas naturales en Ecuador (próximamente en App Store y Google Play)
+- Producto propio: Declárame, app de autogestión tributaria para personas naturales en Ecuador (disponible en App Store y Google Play: https://apps.apple.com/ec/app/id6840216138 · https://play.google.com/store/apps/details?id=com.declarame.app)
 
 ## Páginas
 
