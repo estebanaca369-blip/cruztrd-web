@@ -15,12 +15,16 @@ function b64urlJSON(s) { return JSON.parse(new TextDecoder().decode(b64urlBytes(
 
 export async function usuarioAccess(request, env, ahora = Date.now(), traerCerts = null) {
   const tok = request.headers.get('cf-access-jwt-assertion');
-  if (!tok || !env.ACCESS_TEAM || !env.ACCESS_AUD) return null;
+  if (!tok || !env.ACCESS_AUD) return null;
   const partes = tok.split('.'); if (partes.length !== 3) return null;
   let cab, cuerpo; try { cab = b64urlJSON(partes[0]); cuerpo = b64urlJSON(partes[1]); } catch (e) { return null; }
   if (cab.alg !== 'RS256') return null;
+  // El equipo de Access: fijo si está ACCESS_TEAM; si no, el emisor del token, siempre un dominio *.cloudflareaccess.com
+  // (las llaves las publica Cloudflare; un tercero no puede emitir un token con nuestra audiencia).
+  const emisor = env.ACCESS_TEAM ? 'https://' + env.ACCESS_TEAM + '.cloudflareaccess.com' : String(cuerpo.iss || '');
+  if (!/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/.test(emisor) || cuerpo.iss !== emisor) return null;
   if (!CERTS || ahora - CERTS_AT > 3600 * 1000) {
-    const r = traerCerts ? await traerCerts() : await fetch('https://' + env.ACCESS_TEAM + '.cloudflareaccess.com/cdn-cgi/access/certs').then((x) => x.json());
+    const r = traerCerts ? await traerCerts() : await fetch(emisor + '/cdn-cgi/access/certs').then((x) => x.json());
     CERTS = r.keys || []; CERTS_AT = ahora;
   }
   const jwk = CERTS.find((k) => k.kid === cab.kid); if (!jwk) return null;
