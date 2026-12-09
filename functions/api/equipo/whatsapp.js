@@ -71,7 +71,7 @@ export async function onRequestGet({ request, env }) {
   const yo = await usuarioAccess(request, env); if (!yo) return J({ error: 'no autorizado' }, 403);
   const u = new URL(request.url); const db = env.WA_DB;
   const vista = u.searchParams.get('vista') || 'lista';
-  if (vista === 'numero') { try { return J(await estadoNumero(env)); } catch (e) { return J({ error: 'No se pudo leer el número en Meta: ' + e.message }, 502); } }
+  if (vista === 'numero') { try { return J(await estadoNumero(env)); } catch (e) { return J({ error: 'No se pudo leer el número en Meta: ' + e.message }, 422); } }
   if (vista === 'conv') {
     const id = Number(u.searchParams.get('id'));
     const conv = await db.prepare('SELECT * FROM wa_conv WHERE id = ?1').bind(id).first(); if (!conv) return J({ error: 'no existe' }, 404);
@@ -112,7 +112,7 @@ async function activarNumero(env, pin, yo) {
   if (waba === '2101243643930002') return J({ error: 'Esa es la cuenta de Declárame: no se toca.' }, 400);
   const pasos = [];
   try { await graph(env, '/' + env.WA_PHONE_NUMBER_ID + '/register', { messaging_product: 'whatsapp', pin }); pasos.push('Número registrado en la Cloud API'); }
-  catch (e) { return J({ error: 'Meta no registró el número: ' + e.message, pasos }, 502); }
+  catch (e) { return J({ error: 'Meta no registró el número: ' + e.message, pasos }, 422); }
   try { await graph(env, '/' + waba + '/subscribed_apps', {}); pasos.push('App suscrita a la cuenta de WhatsApp de CruzTRD'); }
   catch (e) { pasos.push('No se pudo suscribir la app: ' + e.message); }
   try { if (env.WA_DB) await env.WA_DB.prepare('INSERT INTO wa_evento (conv_id, tipo, detalle, creado_at) VALUES (NULL, ?1, ?2, ?3)').bind('linea_activada', yo, Date.now()).run(); } catch (e) {}
