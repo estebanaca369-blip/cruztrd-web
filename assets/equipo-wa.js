@@ -91,5 +91,25 @@
   document.querySelectorAll('.filtros button').forEach(function (b) {
     b.addEventListener('click', function () { filtro = b.getAttribute('data-f'); document.querySelectorAll('.filtros button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); }); pintarLista(); });
   });
+  // Estado de la línea en Meta y, si aún no está conectada, activación con el PIN de dos pasos (lo escribe la persona; no se guarda).
+  function pintarLinea() {
+    var c = $('linea'); if (!c) return;
+    api('?vista=numero').then(function (n) {
+      c.textContent = '';
+      var t = el('span', null, 'Línea ' + (n.numero || '') + ' · ' + (n.conectado ? 'Conectada' : 'Sin conectar') + ' · estado ' + (n.estado || '—') + ' · nombre ' + (n.estado_nombre || '—'));
+      c.appendChild(t); c.className = 'linea' + (n.conectado ? ' ok' : ' pend');
+      if (n.conectado) return;
+      var f = el('form'); var i = el('input'); i.type = 'password'; i.inputMode = 'numeric'; i.autocomplete = 'off'; i.maxLength = 6; i.pattern = '[0-9]{6}'; i.required = true;
+      i.setAttribute('aria-label', 'PIN de dos pasos de 6 dígitos'); i.placeholder = 'PIN de 6 dígitos';
+      var b = el('button', null, 'Activar línea'); b.type = 'submit';
+      f.appendChild(i); f.appendChild(b); c.appendChild(f);
+      f.addEventListener('submit', function (ev) {
+        ev.preventDefault(); b.disabled = true;
+        api('', { accion: 'activar_numero', pin: i.value }).then(function (r) { i.value = ''; alerta((r.pasos || []).join(' · ')); pintarLinea(); })
+          .catch(function (e) { i.value = ''; b.disabled = false; alerta(e.message); });
+      });
+    }).catch(function (e) { c.textContent = e.message; c.className = 'linea pend'; });
+  }
+  pintarLinea();
   cargar(); temporizador = setInterval(function () { cargar(); }, 30000);
 })();

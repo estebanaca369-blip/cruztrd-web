@@ -71,6 +71,7 @@ export async function onRequestGet({ request, env }) {
   const yo = await usuarioAccess(request, env); if (!yo) return J({ error: 'no autorizado' }, 403);
   const u = new URL(request.url); const db = env.WA_DB;
   const vista = u.searchParams.get('vista') || 'lista';
+  if (vista === 'numero') { try { return J(await estadoNumero(env)); } catch (e) { return J({ error: 'No se pudo leer el número en Meta: ' + e.message }, 502); } }
   if (vista === 'conv') {
     const id = Number(u.searchParams.get('id'));
     const conv = await db.prepare('SELECT * FROM wa_conv WHERE id = ?1').bind(id).first(); if (!conv) return J({ error: 'no existe' }, 404);
@@ -87,10 +88,43 @@ export async function onRequestGet({ request, env }) {
   return J({ yo, dias, lista, indicadores: indicadores(convs.filter((c) => c.creada_at >= desde)) });
 }
 
+// ── La línea en Meta: estado y activación (registro en la Cloud API + suscripción de la app a la cuenta de CruzTRD) ──
+// El PIN de dos pasos lo escribe una persona del equipo en el panel; no se guarda ni se registra en ningún lado.
+const WABA_CRUZTRD = '1828690771738061'; // Nunca la cuenta de Declárame.
+const GRAPH = (env) => 'https://graph.facebook.com/' + (env.WA_GRAPH_VERSION || 'v23.0');
+async function graph(env, ruta, cuerpo) {
+  const op = { headers: { authorization: 'Bearer ' + env.WA_TOKEN } };
+  if (cuerpo) { op.method = 'POST'; op.headers['content-type'] = 'application/json'; op.body = JSON.stringify(cuerpo); }
+  const r = await fetch(GRAPH(env) + ruta, op); let j = {}; try { j = await r.json(); } catch (e) {}
+  if (!r.ok || j.error) throw new Error((j.error && (j.error.error_user_msg || j.error.message)) || ('HTTP ' + r.status));
+  return j;
+}
+async function estadoNumero(env) {
+  const waba = env.WA_WABA_ID || WABA_CRUZTRD;
+  const n = await graph(env, '/' + env.WA_PHONE_NUMBER_ID + '?fields=display_phone_number,verified_name,name_status,status,code_verification_status,platform_type,quality_rating');
+  let apps = []; try { apps = ((await graph(env, '/' + waba + '/subscribed_apps')).data || []).map((a) => (a.whatsapp_business_api_data || {}).name || a.id); } catch (e) { apps = ['(no se pudo leer)']; }
+  return { numero: n.display_phone_number, nombre: n.verified_name, estado_nombre: n.name_status, estado: n.status, plataforma: n.platform_type, verificacion: n.code_verification_status, calidad: n.quality_rating, apps_suscritas: apps, conectado: n.platform_type === 'CLOUD_API' };
+}
+async function activarNumero(env, pin, yo) {
+  pin = String(pin || '').trim();
+  if (!/^\d{6}$/.test(pin)) return J({ error: 'El PIN debe tener 6 dígitos.' }, 400);
+  const waba = env.WA_WABA_ID || WABA_CRUZTRD;
+  if (waba === '2101243643930002') return J({ error: 'Esa es la cuenta de Declárame: no se toca.' }, 400);
+  const pasos = [];
+  try { await graph(env, '/' + env.WA_PHONE_NUMBER_ID + '/register', { messaging_product: 'whatsapp', pin }); pasos.push('Número registrado en la Cloud API'); }
+  catch (e) { return J({ error: 'Meta no registró el número: ' + e.message, pasos }, 502); }
+  try { await graph(env, '/' + waba + '/subscribed_apps', {}); pasos.push('App suscrita a la cuenta de WhatsApp de CruzTRD'); }
+  catch (e) { pasos.push('No se pudo suscribir la app: ' + e.message); }
+  try { if (env.WA_DB) await env.WA_DB.prepare('INSERT INTO wa_evento (conv_id, tipo, detalle, creado_at) VALUES (NULL, ?1, ?2, ?3)').bind('linea_activada', yo, Date.now()).run(); } catch (e) {}
+  let estado = null; try { estado = await estadoNumero(env); } catch (e) {}
+  return J({ ok: true, pasos, estado });
+}
+
 export async function onRequestPost({ request, env }) {
   const yo = await usuarioAccess(request, env); if (!yo) return J({ error: 'no autorizado' }, 403);
   const origen = request.headers.get('origin'); if (origen && origen !== new URL(request.url).origin) return J({ error: 'origen' }, 403);
   let b = {}; try { b = await request.json(); } catch (e) {}
+  if (b.accion === 'activar_numero') return activarNumero(env, b.pin, yo);
   const db = env.WA_DB; const id = Number(b.id); const ahora = Date.now();
   const conv = await db.prepare('SELECT * FROM wa_conv WHERE id = ?1').bind(id).first(); if (!conv) return J({ error: 'no existe' }, 404);
   const ev = (tipo, det) => db.prepare('INSERT INTO wa_evento (conv_id, tipo, detalle, creado_at) VALUES (?1,?2,?3,?4)').bind(id, tipo, det || null, ahora).run();

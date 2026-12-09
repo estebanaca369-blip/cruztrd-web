@@ -42,12 +42,17 @@ form.resp textarea{flex:1;background:var(--panel);color:var(--ink);border:1px so
 form.resp button{background:var(--verde);color:#04130E;border:0;border-radius:10px;padding:0 18px;font-weight:600}
 .aviso{padding:10px 16px;color:var(--alerta);font-size:13px;border-top:1px solid var(--line)}
 .vacio{color:var(--mut);padding:40px;text-align:center}
+.linea{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:10px 20px;font-size:13.5px;color:var(--mut);border-bottom:1px solid var(--line)}
+.linea.ok span{color:var(--verde)}.linea.pend span{color:var(--alerta)}
+.linea form{display:flex;gap:8px}.linea input{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 10px;width:150px;font:inherit}
+.linea button{background:var(--verde);color:#04130E;border:0;border-radius:8px;padding:6px 14px;font-weight:600}
 :focus-visible{outline:2px solid var(--verde);outline-offset:2px}
 @media (max-width:760px){main{grid-template-columns:1fr}.lista{max-height:40vh;border-right:0;border-bottom:1px solid var(--line)}.m{max-width:90%}}
 </style>
 </head>
 <body>
 <header><span class="marca">Cruz<b>TRD</b></span><span>WhatsApp · Equipo</span><span class="yo" id="yo"></span></header>
+<div class="linea" id="linea" aria-live="polite">Revisando la línea…</div>
 <section class="kpis" id="kpis" aria-label="Indicadores de los últimos 30 días"></section>
 <div class="embudo" id="embudo" aria-label="Embudo comercial"></div>
 <main>
@@ -61,6 +66,6 @@ form.resp button{background:var(--verde);color:#04130E;border:0;border-radius:10
   </nav>
   <section class="conv" id="conv" aria-live="polite"><div class="vacio">Elige una conversación.</div></section>
 </main>
-<script src="/assets/equipo-wa.js?v=1"></script>
+<script src="/assets/equipo-wa.js?v=2"></script>
 </body>
 </html>
