@@ -101,9 +101,9 @@ async function graph(env, ruta, cuerpo) {
 }
 async function estadoNumero(env) {
   const waba = env.WA_WABA_ID || WABA_CRUZTRD;
-  const n = await graph(env, '/' + env.WA_PHONE_NUMBER_ID + '?fields=display_phone_number,verified_name,name_status,status,code_verification_status,platform_type,quality_rating');
-  let apps = []; try { apps = ((await graph(env, '/' + waba + '/subscribed_apps')).data || []).map((a) => (a.whatsapp_business_api_data || {}).name || a.id); } catch (e) { apps = ['(no se pudo leer)']; }
-  return { numero: n.display_phone_number, nombre: n.verified_name, estado_nombre: n.name_status, estado: n.status, plataforma: n.platform_type, verificacion: n.code_verification_status, calidad: n.quality_rating, apps_suscritas: apps, conectado: n.platform_type === 'CLOUD_API' };
+  const n = await graph(env, '/' + env.WA_PHONE_NUMBER_ID + '?fields=display_phone_number,verified_name,name_status,status,code_verification_status,platform_type,quality_rating,webhook_configuration');
+  let apps = []; try { apps = ((await graph(env, '/' + waba + '/subscribed_apps')).data || []).map((a) => (a.whatsapp_business_api_data || {}).name || a.id); } catch (e) { apps = ['(no se pudo leer: ' + e.message + ')']; }
+  return { numero: n.display_phone_number, nombre: n.verified_name, estado_nombre: n.name_status, estado: n.status, plataforma: n.platform_type, verificacion: n.code_verification_status, calidad: n.quality_rating, apps_suscritas: apps, conectado: n.platform_type === 'CLOUD_API', webhook: n.webhook_configuration || null };
 }
 async function activarNumero(env, pin, yo) {
   pin = String(pin || '').trim();
