@@ -6,7 +6,8 @@
 // vez; al tocar «Entrar» queda una cookie firmada por 30 días. Las firmas usan NEG_SECRETO (o, si falta, una llave
 // derivada del App Secret de Meta con una etiqueta propia; nunca la misma llave para dos cosas).
 import { enviarTexto, taparClaves } from './whatsapp.js';
-import { asegurarEsquema, leerCampos, leerCatalogo, mezclarDatos, ETAPAS_NEG } from './whatsapp-negocio.js';
+import { xlsx } from './xlsx.js';
+import { json, asegurarEsquema, leerCampos, leerCatalogo, mezclarDatos, ETAPAS_NEG } from './whatsapp-negocio.js';
 
 const VENTANA_MS = 24 * 3600 * 1000;
 const ENLACE_MS = 15 * 60 * 1000;
@@ -95,11 +96,28 @@ async function sesionNegocio(env, request) {
 
 function inicioDeMes(ahora = Date.now()) { const d = new Date(ahora - 5 * 3600 * 1000); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) + 5 * 3600 * 1000; }
 
+// ── Descarga: los contactos y los pedidos son del negocio y se los puede llevar cuando quiera ────────
+const fechaEC = (t) => (t ? new Date(t - 5 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ') : '');   // hora de Ecuador
+async function descargar(db, n) {
+  const campos = leerCampos(n.campos);
+  const { results: convs } = await db.prepare('SELECT * FROM neg_conv WHERE negocio_id = ?1 ORDER BY id').bind(n.id).all();
+  const { results: pedidos } = await db.prepare('SELECT p.*, c.nombre, c.nombre_perfil, c.wa_id FROM neg_pedido p JOIN neg_conv c ON c.id = p.conv_id WHERE p.negocio_id = ?1 ORDER BY p.id').bind(n.id).all();
+  const archivo = xlsx([
+    { nombre: 'Contactos', filas: [['Nombre', 'Teléfono', 'Etapa', ...campos.map((c) => c.nombre), 'Resumen', 'Primer mensaje', 'Último mensaje'],
+      ...convs.map((c) => { const d = json(c.datos, {}); return [c.nombre || c.nombre_perfil, '+' + c.wa_id, c.etapa, ...campos.map((x) => (d[x.clave] == null ? '' : String(d[x.clave]))), c.resumen, fechaEC(c.creada_at), fechaEC(c.ultimo_mensaje_at)]; })] },
+    { nombre: 'Pedidos', filas: [['Pedido', 'Fecha', 'Cliente', 'Teléfono', 'Productos', 'Total', 'Estado', 'Nota'],
+      ...pedidos.map((p) => ['#' + p.id, fechaEC(p.creado_at), p.nombre || p.nombre_perfil, '+' + p.wa_id, json(p.items, []).map((i) => i.cantidad + ' × ' + i.nombre).join(', '), p.total_cent / 100, p.estado, p.nota])] },
+  ]);
+  return new Response(archivo, { headers: { 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'content-disposition': `attachment; filename="${n.slug}-contactos-y-pedidos.xlsx"`, 'cache-control': 'no-store' } });
+}
+
 export async function onRequestGet({ request, env }) {
   const db = env.WA_DB; await asegurarEsquema(db);
   const u = new URL(request.url);
   if (u.searchParams.get('vista') === 'entrar') return abrirEnlace(u);
-  const n = await sesionNegocio(env, request); if (!n) return J({ error: 'entrar' }, 401);
+  const n = await sesionNegocio(env, request);
+  if (!n && u.searchParams.get('vista') === 'descargar') return Response.redirect(new URL('/negocio/', u).toString(), 302);   // es un enlace: que vea cómo entrar
+  if (!n) return J({ error: 'entrar' }, 401);
 
   if (u.searchParams.get('vista') === 'conv') {
     const conv = await db.prepare('SELECT * FROM neg_conv WHERE id = ?1 AND negocio_id = ?2').bind(Number(u.searchParams.get('id')), n.id).first();
@@ -109,6 +127,7 @@ export async function onRequestGet({ request, env }) {
     await db.prepare('UPDATE neg_conv SET sin_leer = 0 WHERE id = ?1').bind(conv.id).run();
     return J({ conv: { ...conv, datos: JSON.parse(conv.datos || '{}'), ventana_restante_ms: conv.ultimo_entrante_at ? Math.max(0, conv.ultimo_entrante_at + VENTANA_MS - Date.now()) : 0 }, msgs, pedidos: pedidos.map((p) => ({ ...p, items: JSON.parse(p.items) })) });
   }
+  if (u.searchParams.get('vista') === 'descargar') return descargar(db, n);
   const mes = inicioDeMes();
   const { results: convs } = await db.prepare('SELECT id, wa_id, nombre, nombre_perfil, datos, etapa, estado, resumen, motivo, sin_leer, ultimo_mensaje_at, derivada_at FROM neg_conv WHERE negocio_id = ?1 ORDER BY (estado = \'humano\') DESC, ultimo_mensaje_at DESC LIMIT 300').bind(n.id).all();
   const { results: pedidos } = await db.prepare('SELECT p.id, p.conv_id, p.items, p.total_cent, p.nota, p.estado, p.creado_at, c.nombre, c.nombre_perfil FROM neg_pedido p JOIN neg_conv c ON c.id = p.conv_id WHERE p.negocio_id = ?1 ORDER BY p.id DESC LIMIT 200').bind(n.id).all();

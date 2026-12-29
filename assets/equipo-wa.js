@@ -131,7 +131,7 @@
     }).catch(function (e) { c.textContent = e.message; });
   }
   function confirmarCancelacion(n, volver) {
-    var f = el('form'); f.appendChild(el('p', null, 'Se borran ahora mismo todos los chats, pedidos y datos de ' + n.nombre + '. No se puede deshacer.' + (n.phone_number_id ? ' El número queda 15 días en reposo.' : '') + ' Para confirmar, escribe el nombre del negocio.'));
+    var f = el('form'); f.appendChild(el('p', null, 'Se borran ahora mismo todos los chats, pedidos y datos de ' + n.nombre + '. No se puede deshacer.' + (n.phone_number_id ? ' El número queda 15 días en reposo.' : '') + ' Si el negocio quiere sus contactos y pedidos, que los descargue antes desde su panel. Para confirmar, escribe el nombre del negocio.'));
     var i = el('input'); i.required = true; i.autocomplete = 'off'; i.placeholder = n.nombre; i.setAttribute('aria-label', 'Nombre del negocio para confirmar');
     var si = el('button', 'borrar', 'Borrar y cancelar'); si.type = 'submit';
     var no = el('button', null, 'Volver'); no.type = 'button'; no.addEventListener('click', function () { f.remove(); volver(); });

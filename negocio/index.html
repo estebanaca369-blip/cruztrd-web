@@ -27,7 +27,8 @@ header .salir{margin-left:auto;background:none;border:1px solid var(--line);bord
 .cifra{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
 .cifra .l{color:var(--mut);font-size:13px}.cifra .v{font-size:24px;font-weight:650;margin-top:2px}
 .cifra.atencion .v{color:var(--alerta)}
-nav{display:flex;gap:6px;padding:0 18px 10px}
+.descargar{margin-left:auto;color:var(--ink);font-size:13.5px;padding:10px 0}
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:0 18px 10px}
 nav button{background:none;border:1px solid var(--line);border-radius:999px;padding:6px 14px;color:var(--mut)}
 nav button[aria-pressed=true]{border-color:var(--acento);color:var(--ink);background:var(--panel)}
 main{display:grid;grid-template-columns:minmax(260px,360px) 1fr;gap:0;border-top:1px solid var(--line);background:var(--panel);min-height:60vh}
@@ -85,6 +86,7 @@ td select{padding:5px 8px;border:1px solid var(--line);border-radius:8px}
   <nav aria-label="Secciones">
     <button type="button" data-tab="contactos" aria-pressed="true">Conversaciones</button>
     <button type="button" data-tab="pedidos" aria-pressed="false">Pedidos</button>
+    <a class="descargar" href="/api/negocio?vista=descargar">Descargar contactos y pedidos (Excel)</a>
   </nav>
   <main id="tabContactos">
     <div class="lista" id="lista"></div>
