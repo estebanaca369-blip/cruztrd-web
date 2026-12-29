@@ -9,6 +9,8 @@
 //   · Fuera de la ventana de 24 h de Meta no se escribe (solo plantillas aprobadas, fase 2).
 //   · Llaves y tokens viven solo como secretos cifrados de Cloudflare (env.*), nunca en el código.
 
+import { procesarNegocio } from './whatsapp-negocio.js';
+
 const AV = '2023-06-01';
 const GRAPH = (env) => 'https://graph.facebook.com/' + ((env && env.WA_GRAPH_VERSION) || 'v23.0');
 const MODELO = (env) => (env && env.WA_MODELO) || 'claude-sonnet-5-5';
@@ -223,8 +225,8 @@ async function graph(env, ruta, cuerpo) {
   return d;
 }
 
-export async function enviarTexto(env, para, texto, botones) {
-  const pnid = env.WA_PHONE_NUMBER_ID;
+// pnid: el número que responde. Por defecto el de CruzTRD; los números alquilados pasan el suyo (whatsapp-negocio.js).
+export async function enviarTexto(env, para, texto, botones, pnid = env.WA_PHONE_NUMBER_ID) {
   const b = botonesValidos(botones);
   const partes = partirTexto(texto, b.length ? 1000 : 3900);
   const ids = [];
@@ -239,11 +241,11 @@ export async function enviarTexto(env, para, texto, botones) {
   return ids;
 }
 
-async function marcarLeido(env, waMsgId) {
-  try { await graph(env, '/' + env.WA_PHONE_NUMBER_ID + '/messages', { messaging_product: 'whatsapp', status: 'read', message_id: waMsgId, typing_indicator: { type: 'text' } }); } catch (e) {}
+export async function marcarLeido(env, waMsgId, pnid = env.WA_PHONE_NUMBER_ID) {
+  try { await graph(env, '/' + pnid + '/messages', { messaging_product: 'whatsapp', status: 'read', message_id: waMsgId, typing_indicator: { type: 'text' } }); } catch (e) {}
 }
 
-async function bajarMedia(env, mediaId, max) {
+export async function bajarMedia(env, mediaId, max) {
   const r1 = await fetch(GRAPH(env) + '/' + mediaId, { headers: { authorization: 'Bearer ' + env.WA_TOKEN } });
   const info = await r1.json().catch(() => ({}));
   if (!r1.ok || !info.url) throw new Error('media sin url');
@@ -255,7 +257,7 @@ async function bajarMedia(env, mediaId, max) {
   return { buf, mime: info.mime_type || 'application/octet-stream' };
 }
 
-async function transcribir(env, buf, mime) {
+export async function transcribir(env, buf, mime) {
   if (!env.ELEVENLABS_API_KEY) return null;
   const fd = new FormData();
   fd.append('model_id', env.WA_STT_MODELO || 'scribe_v1');
@@ -267,7 +269,7 @@ async function transcribir(env, buf, mime) {
   return d && d.text ? String(d.text).trim() : null;
 }
 
-function b64(buf) { let s = ''; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
+export function b64(buf) { let s = ''; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
 
 // ── IA ───────────────────────────────────────────────────────────────────────────────────────────
 async function claude(env, mensajes) {
@@ -326,7 +328,8 @@ async function avisarEquipo(env, conv, motivo, resumen) {
 // ── Proceso de un mensaje entrante ───────────────────────────────────────────────────────────────
 export async function procesar(env, m) {
   const db = env.WA_DB;
-  if (String(m.phoneNumberId) !== String(env.WA_PHONE_NUMBER_ID)) return;
+  // Otro número de la cuenta de CruzTRD = un número alquilado a un negocio (Línea IA): lo atiende su propio motor.
+  if (String(m.phoneNumberId) !== String(env.WA_PHONE_NUMBER_ID)) return procesarNegocio(env, m);
   const conv = await conversacion(db, m.waId, m.nombre);
   let texto = taparClaves(m.texto);
   let imagen = null;
@@ -406,7 +409,10 @@ export async function onRequestPost({ request, env, waitUntil }) {
   let body = null; try { body = JSON.parse(new TextDecoder().decode(crudo)); } catch (e) { return new Response('ok'); }
   const { entrantes, estados } = leerAviso(body);
   const trabajo = (async () => {
-    for (const s of estados) { try { await env.WA_DB.prepare('UPDATE wa_msg SET estado = ?1, error = ?2 WHERE wa_msg_id = ?3').bind(s.estado, s.error, s.waMessageId).run(); } catch (e) {} }
+    for (const s of estados) {
+      try { await env.WA_DB.prepare('UPDATE wa_msg SET estado = ?1, error = ?2 WHERE wa_msg_id = ?3').bind(s.estado, s.error, s.waMessageId).run(); } catch (e) {}
+      try { await env.WA_DB.prepare('UPDATE neg_msg SET estado = ?1, error = ?2 WHERE wa_msg_id = ?3').bind(s.estado, s.error, s.waMessageId).run(); } catch (e) {} // números alquilados (la tabla puede no existir aún)
+    }
     for (const m of entrantes) { try { await procesar(env, m); } catch (e) { try { await env.WA_DB.prepare('INSERT INTO wa_evento (conv_id, tipo, detalle, creado_at) VALUES (NULL, ?1, ?2, ?3)').bind('error_proceso', String(e && e.message || e).slice(0, 300), Date.now()).run(); } catch (e2) {} } }
   })();
   waitUntil(trabajo);

@@ -3,6 +3,7 @@
 // Protegida dos veces: Cloudflare Access delante (solo correos del equipo) y, además, aquí se verifica la firma
 // del token de Access (RS256, audiencia y vencimiento) y que el correo esté en EQUIPO_CORREOS.
 import { enviarTexto, taparClaves } from '../whatsapp.js';
+import { guardarNegocio, listaNegocios } from '../whatsapp-negocio.js';
 
 const VENTANA_MS = 24 * 3600 * 1000;
 const ETAPAS = ['nuevo', 'calificado', 'cotizado', 'reunion', 'cliente', 'descartado'];
@@ -71,6 +72,8 @@ export async function onRequestGet({ request, env }) {
   const yo = await usuarioAccess(request, env); if (!yo) return J({ error: 'no autorizado' }, 403);
   const u = new URL(request.url); const db = env.WA_DB;
   const vista = u.searchParams.get('vista') || 'lista';
+  if (vista === 'negocios') return J({ negocios: await listaNegocios(env) });   // Línea IA: números alquilados
+  if (vista === 'numeros') { try { return J({ numeros: ((await graph(env, '/' + (env.WA_WABA_ID || WABA_CRUZTRD) + '/phone_numbers?fields=id,display_phone_number,verified_name,name_status,status')).data || []).map((x) => ({ ...x, es_cruztrd: x.id === String(env.WA_PHONE_NUMBER_ID) })) }); } catch (e) { return J({ error: 'No se pudieron leer los números en Meta: ' + e.message }, 422); } }
   if (vista === 'numero') { try { return J(await estadoNumero(env)); } catch (e) { return J({ error: 'No se pudo leer el número en Meta: ' + e.message }, 422); } }
   if (vista === 'conv') {
     const id = Number(u.searchParams.get('id'));
@@ -125,6 +128,7 @@ export async function onRequestPost({ request, env }) {
   const origen = request.headers.get('origin'); if (origen && origen !== new URL(request.url).origin) return J({ error: 'origen' }, 403);
   let b = {}; try { b = await request.json(); } catch (e) {}
   if (b.accion === 'activar_numero') return activarNumero(env, b.pin, yo);
+  if (b.accion === 'guardar_negocio') { const r = await guardarNegocio(env, b.negocio, env.WA_PHONE_NUMBER_ID); return J(r, r.error ? 400 : 200); }
   const db = env.WA_DB; const id = Number(b.id); const ahora = Date.now();
   const conv = await db.prepare('SELECT * FROM wa_conv WHERE id = ?1').bind(id).first(); if (!conv) return J({ error: 'no existe' }, 404);
   const ev = (tipo, det) => db.prepare('INSERT INTO wa_evento (conv_id, tipo, detalle, creado_at) VALUES (?1,?2,?3,?4)').bind(id, tipo, det || null, ahora).run();
