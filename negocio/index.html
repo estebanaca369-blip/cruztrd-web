@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tu WhatsApp · Línea IA de CruzTRD</title>
+<meta name="robots" content="noindex, nofollow">
+<link rel="stylesheet" href="/assets/fuentes.css">
+<style>
+:root{--acento:#1F7A5C;--bg:#F6F7F8;--panel:#FFFFFF;--line:#E3E6EA;--ink:#14181D;--mut:#5F6B76;--alerta:#B26A00;--rojo:#B42318}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--ink);font-family:Inter,system-ui,sans-serif;font-size:15px;line-height:1.45}
+button,input,select,textarea{font:inherit}button{cursor:pointer}
+[hidden]{display:none!important}
+header{display:flex;align-items:center;gap:12px;padding:12px 18px;background:var(--panel);border-bottom:1px solid var(--line)}
+header img{height:40px;width:40px;object-fit:contain;border-radius:8px}
+header h1{font-size:18px;margin:0;font-weight:650}
+header .tel{color:var(--mut);font-size:13px}
+header .salir{margin-left:auto;background:none;border:1px solid var(--line);border-radius:8px;padding:6px 12px;color:var(--mut)}
+.entrar{max-width:380px;margin:12vh auto;padding:28px;background:var(--panel);border:1px solid var(--line);border-radius:14px}
+.entrar h1{font-size:20px;margin:0 0 6px}.entrar p{color:var(--mut);margin:0 0 16px}
+.entrar input{width:100%;padding:11px 12px;border:1px solid var(--line);border-radius:10px;margin-bottom:10px}
+.boton{background:var(--acento);color:#fff;border:0;border-radius:10px;padding:11px 16px;font-weight:600}
+.boton.sec{background:none;color:var(--ink);border:1px solid var(--line);font-weight:500}
+.aviso{padding:10px 12px;border-radius:10px;background:#EEF6F2;color:#1E4D3B;margin-top:12px;font-size:14px}
+.aviso.error{background:#FDECEA;color:var(--rojo)}
+.cifras{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;padding:14px 18px}
+.cifra{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.cifra .l{color:var(--mut);font-size:13px}.cifra .v{font-size:24px;font-weight:650;margin-top:2px}
+.cifra.atencion .v{color:var(--alerta)}
+nav{display:flex;gap:6px;padding:0 18px 10px}
+nav button{background:none;border:1px solid var(--line);border-radius:999px;padding:6px 14px;color:var(--mut)}
+nav button[aria-pressed=true]{border-color:var(--acento);color:var(--ink);background:var(--panel)}
+main{display:grid;grid-template-columns:minmax(260px,360px) 1fr;gap:0;border-top:1px solid var(--line);background:var(--panel);min-height:60vh}
+.lista{border-right:1px solid var(--line);max-height:70vh;overflow:auto}
+.item{display:block;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);padding:12px 14px;color:var(--ink)}
+.item:hover,.item[aria-current=true]{background:var(--bg)}
+.item .n{font-weight:600;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.item .r{color:var(--mut);font-size:13px;margin-top:2px}
+.tag{font-size:12px;border-radius:999px;padding:1px 8px;border:1px solid var(--line);color:var(--mut);font-weight:500}
+.tag.humano{border-color:var(--alerta);color:var(--alerta)}
+.tag.nuevo{background:var(--acento);color:#fff;border-color:var(--acento)}
+.detalle{padding:16px 18px;max-height:70vh;overflow:auto}
+.vacio{color:var(--mut);padding:30px 18px}
+.burbujas{display:flex;flex-direction:column;gap:8px;margin:12px 0}
+.b{max-width:78%;padding:8px 11px;border-radius:12px;white-space:pre-wrap;font-size:14.5px}
+.b.in{background:var(--bg);align-self:flex-start}.b.out{background:#E7F3EE;align-self:flex-end}
+.b.humano{background:#FFF4E0}
+.b small{display:block;color:var(--mut);font-size:11.5px;margin-top:3px}
+.responder{display:flex;gap:8px;margin-top:10px}.responder textarea{flex:1;min-height:60px;padding:10px;border:1px solid var(--line);border-radius:10px}
+.ficha{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin:10px 0}
+.ficha label{font-size:13px;color:var(--mut)}.ficha input,.ficha select{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-top:3px;color:var(--ink)}
+.acciones{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--mut);font-weight:500;font-size:13px}
+td select{padding:5px 8px;border:1px solid var(--line);border-radius:8px}
+.pie{color:var(--mut);font-size:12px;text-align:center;padding:18px}
+@media (max-width:760px){main{grid-template-columns:1fr}.lista{max-height:none;border-right:0}}
+.visualmente-oculto{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+:focus-visible{outline:2px solid var(--acento);outline-offset:2px}
+</style>
+</head>
+<body>
+<section class="entrar" id="entrar" hidden>
+  <h1>Tu WhatsApp con IA</h1>
+  <p>Escribe el identificador de tu negocio y te mandamos un enlace al correo del negocio para entrar. No necesitas contraseña.</p>
+  <form id="formEntrar">
+    <label for="slug" class="visualmente-oculto">Identificador del negocio</label>
+    <input id="slug" name="n" autocomplete="off" placeholder="por ejemplo: dulce-hogar" required pattern="[a-z0-9-]{3,40}">
+    <button class="boton" type="submit">Enviarme el enlace</button>
+  </form>
+  <div id="avisoEntrar" class="aviso" hidden></div>
+</section>
+
+<div id="app" hidden>
+  <header>
+    <img id="logo" alt="" hidden>
+    <div><h1 id="nombre"></h1><div class="tel" id="tel"></div></div>
+    <button class="salir" id="salir" type="button">Salir</button>
+  </header>
+  <section class="cifras" aria-label="Este mes">
+    <div class="cifra atencion"><div class="l">Esperan tu respuesta</div><div class="v" id="kEsperan">0</div></div>
+    <div class="cifra"><div class="l">Pedidos este mes</div><div class="v" id="kPedidos">0</div></div>
+    <div class="cifra"><div class="l">Ventas este mes</div><div class="v" id="kVentas">$0</div></div>
+    <div class="cifra"><div class="l">Contactos</div><div class="v" id="kContactos">0</div></div>
+  </section>
+  <nav aria-label="Secciones">
+    <button type="button" data-tab="contactos" aria-pressed="true">Conversaciones</button>
+    <button type="button" data-tab="pedidos" aria-pressed="false">Pedidos</button>
+  </nav>
+  <main id="tabContactos">
+    <div class="lista" id="lista"></div>
+    <div class="detalle" id="detalle"><div class="vacio">Elige una conversación.</div></div>
+  </main>
+  <section id="tabPedidos" class="detalle" style="background:var(--panel);border-top:1px solid var(--line)" hidden>
+    <table><thead><tr><th>#</th><th>Cliente</th><th>Pedido</th><th>Total</th><th>Nota</th><th>Estado</th></tr></thead><tbody id="tablaPedidos"></tbody></table>
+  </section>
+  <div class="pie">Línea IA de CruzTRD · Los precios que da la IA salen solo de tu catálogo.</div>
+</div>
+<script src="/assets/negocio.js?v=1"></script>
+</body>
+</html>

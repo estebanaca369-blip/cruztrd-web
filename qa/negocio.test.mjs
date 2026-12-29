@@ -103,7 +103,7 @@ function simularRed(respuestasIA) {
     if (u.startsWith('https://graph.facebook.com')) {
       const b = JSON.parse(op.body || '{}');
       if (b.type) enviados.push({ url: u, b });
-      return new Response(JSON.stringify({ messages: [{ id: 'wamid.out' + enviados.length }] }), { status: 200 });
+      return new Response(JSON.stringify({ messages: [{ id: 'wamid.out' + Math.random() }] }), { status: 200 });
     }
     if (u.startsWith('https://api.anthropic.com')) {
       const sig = respuestasIA.shift();
@@ -164,7 +164,8 @@ test('flujo: tope mensual de la IA pasa la conversación a una persona', async (
   try { await procesarNegocio(env, msg()); } finally { red.restaurar(); }
   const c = await env.WA_DB.prepare('SELECT estado, motivo FROM neg_conv').first();
   assert.equal(c.estado, 'humano'); assert.match(c.motivo, /tope/);
-  assert.equal(red.enviados.length, 0); assert.equal(red.correos.length, 1);
+  assert.equal(red.enviados.length, 1, 'solo el aviso de que le responde una persona'); assert.match(JSON.stringify(red.enviados[0].b), /una persona de Dulce Hogar/);
+  assert.equal(red.correos.length, 1);
 });
 
 test('flujo: el mismo cliente en dos negocios son dos fichas separadas', async () => {
@@ -188,4 +189,90 @@ test('alta de negocio: valida, no deja usar el número de CruzTRD ni repetir nú
   const c = await guardarNegocio(env, { slug: 'nuevo', nombre: 'N', correo: 'n@e.com', phone_number_id: '444', estado: 'cancelado' }, '111');
   assert.ok(c.negocio.cancelado_at);
   const l = await listaNegocios(env); assert.equal(l.length, 2);
+});
+
+// ── Revisión: montos, orden del audio y panel del negocio ───────────────────────────────────────
+import { montos, textoSeguro } from '../functions/api/whatsapp-negocio.js';
+import * as panel from '../functions/api/negocio.js';
+
+test('montos: detecta $, USD y dólares; miles', () => {
+  assert.deepEqual(montos('Te lo dejo en $5, o 12,50 dólares, o USD 1.200 y $ 18.50'), [500, 1250, 120000, 1850]);
+});
+test('texto con un precio inventado no pasa; con precios de la ficha o del cálculo sí', () => {
+  const n = { catalogo: CAT, conocimiento: 'Envío a domicilio $3', pago: '' };
+  assert.equal(textoSeguro('La torta cuesta $18.50 y el envío $3', n, []).ok, true);
+  assert.equal(textoSeguro('Te la dejo en $5', n, []).ok, false);
+  assert.equal(textoSeguro('Total $37.00', n, [{ total_cent: 3700, lineas: [] }]).ok, true);
+});
+
+test('flujo: si la IA inventa un precio, no se manda y pasa a una persona', async () => {
+  const env = await preparar();
+  const red = simularRed([{ content: [{ type: 'tool_use', id: 'b', name: 'responder', input: { texto: 'Para ti, $5 la torta', etapa: 'interesado' } }] }]);
+  try { await procesarNegocio(env, msg({ texto: 'dame descuento' })); } finally { red.restaurar(); }
+  assert.ok(!red.enviados.some((e) => JSON.stringify(e.b).includes('$5')));
+  assert.match(JSON.stringify(red.enviados.at(-1).b), /una persona de Dulce Hogar/);
+  const c = await env.WA_DB.prepare('SELECT estado, motivo FROM neg_conv').first();
+  assert.equal(c.estado, 'humano'); assert.match(c.motivo, /monto/);
+});
+
+test('flujo: audio de una conversación atendida por una persona no se transcribe', async () => {
+  const env = await preparar(); env.ELEVENLABS_API_KEY = 'e';
+  await procesarNegocio(env, msg({ texto: null, tipo: 'audio', mediaId: 'm1', waMessageId: 'x1' })).catch(() => {});
+  await env.WA_DB.prepare("UPDATE neg_conv SET estado = 'humano'").run();
+  const llamadas = [];
+  const original = globalThis.fetch; globalThis.fetch = async (u) => { llamadas.push(String(u)); return new Response('{}'); };
+  try { await procesarNegocio(env, msg({ texto: null, tipo: 'audio', mediaId: 'm2', waMessageId: 'x2' })); } finally { globalThis.fetch = original; }
+  assert.equal(llamadas.length, 0, 'ni Meta ni ElevenLabs');
+});
+
+function req(url, { metodo = 'GET', cuerpo, cookie, origen = 'https://cruztrd.com' } = {}) {
+  const h = new Headers(); if (cookie) h.set('cookie', cookie); if (origen) h.set('origin', origen); if (cuerpo) h.set('content-type', 'application/json');
+  return new Request('https://cruztrd.com' + url, { method: metodo, headers: h, body: cuerpo ? JSON.stringify(cuerpo) : undefined });
+}
+async function sesion(env, slug) { const v = String(Date.now() + 3600e3); return `neg=${slug}.${v}.${await panel.firmar(env, 'sesion', slug, v)}`; }
+
+test('panel: sin sesión no hay datos; sesión falsa o vencida no entra', async () => {
+  const env = await preparar(); env.WA_APP_SECRET = 's';
+  assert.equal((await panel.onRequestGet({ request: req('/api/negocio'), env })).status, 401);
+  assert.equal(await panel.sesionValida(env, 'neg=dulce.9999999999999.' + 'a'.repeat(64)), null);
+  const v = String(Date.now() - 1000);
+  assert.equal(await panel.sesionValida(env, `neg=dulce.${v}.${await panel.firmar(env, 'sesion', 'dulce', v)}`), null);
+  assert.equal(await panel.sesionValida(env, await sesion(env, 'dulce')), 'dulce');
+});
+
+test('panel: el enlace entra una sola vez y no dice si el negocio existe', async () => {
+  const env = await preparar(); env.WA_APP_SECRET = 's'; env.RESEND_API_KEY = 'r';
+  const correos = []; const original = globalThis.fetch; globalThis.fetch = async (u, op) => { correos.push(JSON.parse(op.body)); return new Response('{}'); };
+  let a, b;
+  try {
+    a = await (await panel.onRequestPost({ request: req('/api/negocio', { metodo: 'POST', cuerpo: { accion: 'enlace', n: 'dulce' } }), env })).json();
+    b = await (await panel.onRequestPost({ request: req('/api/negocio', { metodo: 'POST', cuerpo: { accion: 'enlace', n: 'no-existe' } }), env })).json();
+  } finally { globalThis.fetch = original; }
+  assert.equal(a.mensaje, b.mensaje); assert.equal(correos.length, 1); assert.deepEqual(correos[0].to, ['duena@ejemplo.com']);
+  const enlace = /https:\S+/.exec(correos[0].text)[0];
+  const r1 = await panel.onRequestGet({ request: req(new URL(enlace).pathname + new URL(enlace).search), env });
+  assert.equal(r1.status, 302); assert.match(r1.headers.get('set-cookie'), /^neg=dulce\./);
+  const r2 = await panel.onRequestGet({ request: req(new URL(enlace).pathname + new URL(enlace).search), env });
+  assert.match(r2.headers.get('location'), /error=enlace/);
+});
+
+test('panel: cada negocio ve y cambia solo lo suyo; responde desde su número', async () => {
+  const env = await preparar(); env.WA_APP_SECRET = 's';
+  await env.WA_DB.prepare("INSERT INTO negocio (slug, phone_number_id, nombre, correo, creado_at) VALUES ('otro', '333', 'Otro', 'o@e.com', 1)").run();
+  const r = () => ({ content: [{ type: 'tool_use', id: 'b', name: 'responder', input: { texto: 'hola', etapa: 'nuevo' } }] });
+  let red = simularRed([r(), r()]);
+  try { await procesarNegocio(env, msg()); await procesarNegocio(env, msg({ phoneNumberId: '333', waId: '593922222222' })); } finally { red.restaurar(); }
+  const ck = await sesion(env, 'dulce');
+  const lista = await (await panel.onRequestGet({ request: req('/api/negocio', { cookie: ck }), env })).json();
+  assert.equal(lista.contactos.length, 1); assert.equal(lista.contactos[0].wa_id, '593911111111');
+  const ajena = (await env.WA_DB.prepare("SELECT id FROM neg_conv WHERE negocio_id = 2").first()).id;
+  assert.equal((await panel.onRequestGet({ request: req('/api/negocio?vista=conv&id=' + ajena, { cookie: ck }), env })).status, 404);
+  assert.equal((await panel.onRequestPost({ request: req('/api/negocio', { metodo: 'POST', cookie: ck, cuerpo: { accion: 'responder', id: ajena, texto: 'x' } }), env })).status, 404);
+  assert.equal((await panel.onRequestPost({ request: req('/api/negocio', { metodo: 'POST', cookie: ck, origen: 'https://malo.com', cuerpo: { accion: 'tomar', id: 1 } }), env })).status, 403);
+  red = simularRed([]);
+  let res; try { res = await panel.onRequestPost({ request: req('/api/negocio', { metodo: 'POST', cookie: ck, cuerpo: { accion: 'responder', id: lista.contactos[0].id, texto: 'Hola, soy la dueña' } }), env }); } finally { red.restaurar(); }
+  assert.equal(res.status, 200); assert.ok(red.enviados[0].url.includes('/222/messages'));
+  assert.equal((await env.WA_DB.prepare('SELECT estado FROM neg_conv WHERE id = ?1').bind(lista.contactos[0].id).first()).estado, 'humano');
+  await panel.onRequestPost({ request: req('/api/negocio', { metodo: 'POST', cookie: ck, cuerpo: { accion: 'devolver_ia', id: lista.contactos[0].id } }), env });
+  assert.equal((await env.WA_DB.prepare('SELECT estado FROM neg_conv WHERE id = ?1').bind(lista.contactos[0].id).first()).estado, 'ia');
 });

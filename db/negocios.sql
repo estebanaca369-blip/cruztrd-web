@@ -70,3 +70,7 @@ CREATE TABLE IF NOT EXISTS neg_pedido (
   cambiado_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_neg_pedido ON neg_pedido (negocio_id, creado_at DESC);
+
+-- Panel de cada negocio: pedidos de enlace de entrada (uno por minuto) y enlaces ya usados (una sola vez).
+CREATE TABLE IF NOT EXISTS neg_acceso (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL, pedido_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS neg_enlace (firma TEXT PRIMARY KEY, usado_at INTEGER NOT NULL);

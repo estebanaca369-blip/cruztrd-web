@@ -30,6 +30,8 @@ export async function asegurarEsquema(db) {
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_neg_msg_mes ON neg_msg (negocio_id, autor, creado_at)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS neg_pedido (id INTEGER PRIMARY KEY AUTOINCREMENT, negocio_id INTEGER NOT NULL, conv_id INTEGER NOT NULL, items TEXT NOT NULL, total_cent INTEGER NOT NULL, nota TEXT, estado TEXT NOT NULL DEFAULT 'nuevo', creado_at INTEGER NOT NULL, cambiado_at INTEGER)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_neg_pedido ON neg_pedido (negocio_id, creado_at DESC)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS neg_acceso (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL, pedido_at INTEGER NOT NULL)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS neg_enlace (firma TEXT PRIMARY KEY, usado_at INTEGER NOT NULL)`),
   ]);
   ESQUEMA_OK.add(db);
 }
@@ -201,7 +203,7 @@ export async function decidirNegocio(env, negocio, mensajes, guardarPedido, llam
     msgs.push({ role: 'assistant', content: d.content });
     msgs.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: ped.id, content: JSON.stringify(resultado) }] });
   }
-  return { texto: 'Gracias por escribirnos. En un momento te responde una persona del equipo.', derivar: true, motivo: 'la IA no pudo responder', etapa: 'nuevo', pedidos };
+  return { texto: '', derivar: true, motivo: 'la IA no pudo responder', etapa: 'nuevo', pedidos };
 }
 
 // ── Base de datos ───────────────────────────────────────────────────────────────────────────────
@@ -234,13 +236,41 @@ async function responderNeg(env, negocio, conv, texto, botones) {
   await db.prepare('UPDATE neg_conv SET ultimo_mensaje_at = ?1 WHERE id = ?2').bind(ahora, conv.id).run();
 }
 
-async function derivar(env, negocio, conv, motivo, resumen) {
+async function derivar(env, negocio, conv, motivo, resumen, avisarCliente = false) {
   await env.WA_DB.prepare("UPDATE neg_conv SET estado = 'humano', derivada_at = ?1, motivo = ?2 WHERE id = ?3").bind(Date.now(), motivo ? String(motivo).slice(0, 200) : null, conv.id).run();
+  if (avisarCliente) await responderNeg(env, negocio, conv, PASAMOS(negocio), []);
   const nombre = conv.nombre || conv.nombre_perfil || 'Un cliente';
-  await avisar(env, negocio, `WhatsApp: ${nombre} necesita que le respondas`, `${nombre} necesita a una persona de ${negocio.nombre}.\n\nMotivo: ${motivo || '-'}\nResumen: ${resumen || conv.resumen || '-'}`);
+  await avisar(env, negocio, `WhatsApp: ${nombre} necesita que le respondas`, `${nombre} (+${conv.wa_id}) necesita a una persona de ${negocio.nombre}.\n\nMotivo: ${motivo || '-'}\nResumen: ${resumen || conv.resumen || '-'}\n\nRespóndele desde tu panel (abajo). Cuando termines, puedes devolver la conversación a la IA.`);
+}
+
+// ── Montos en lo que la IA le escribe al cliente ────────────────────────────────────────────────
+// La IA no puede comprometer al negocio con un precio inventado: cada monto del texto tiene que existir en la ficha
+// (catálogo, conocimiento o forma de pago) o ser un total o subtotal calculado en este turno.
+export function montos(texto) {
+  const out = [];
+  for (const m of String(texto || '').matchAll(/(?:\$|US\$|USD\s?)\s?(\d{1,6}(?:[.,]\d{3})*(?:[.,]\d{1,2})?)|(\d{1,6}(?:[.,]\d{1,2})?)\s?(?:dólares|dolares|usd)\b/gi)) {
+    let t = m[1] || m[2];
+    if (/[.,]\d{3}(?:[.,]|$)/.test(t)) t = t.replace(/[.,](?=\d{3}(?:[.,]|$))/g, ''); // miles
+    out.push(Math.round(Number(t.replace(',', '.')) * 100));
+  }
+  return out.filter((x) => Number.isFinite(x));
+}
+export function montosPermitidos(negocio, calculados) {
+  const ok = new Set(leerCatalogo(negocio.catalogo).map((p) => Math.round(p.precio * 100)));
+  for (const t of [negocio.conocimiento, negocio.brief, negocio.pago]) for (const v of montos(t)) ok.add(v);
+  for (const c of calculados) { ok.add(c.total_cent); for (const l of c.lineas) { ok.add(l.subtotal_cent); ok.add(Math.round(l.precio * 100)); } }
+  return ok;
+}
+export function textoSeguro(texto, negocio, calculados) {
+  const ok = montosPermitidos(negocio, calculados);
+  const raros = montos(texto).filter((v) => !ok.has(v));
+  return { ok: raros.length === 0, raros };
 }
 
 // ── Proceso de un mensaje que llegó a un número alquilado ───────────────────────────────────────
+const AUDIOS_MES = (env) => Number((env && env.NEG_AUDIOS_MES) || 300);
+const PASAMOS = (n) => `Gracias por escribirnos. Te va a responder una persona de ${n.nombre} por aquí.`;
+
 export async function procesarNegocio(env, m) {
   const db = env.WA_DB;
   await asegurarEsquema(db);
@@ -252,23 +282,31 @@ export async function procesarNegocio(env, m) {
     ON CONFLICT(negocio_id, wa_id) DO UPDATE SET nombre_perfil = COALESCE(excluded.nombre_perfil, neg_conv.nombre_perfil)`).bind(negocio.id, m.waId, m.nombre, ahora).run();
   const conv = await db.prepare('SELECT * FROM neg_conv WHERE negocio_id = ?1 AND wa_id = ?2').bind(negocio.id, m.waId).first();
 
-  let texto = taparClaves(m.texto), imagen = null;
-  if (m.tipo === 'audio' && m.mediaId) { try { const { buf, mime } = await bajarMedia(env, m.mediaId, AUDIO_MAX); texto = taparClaves(await transcribir(env, buf, mime)); } catch (e) { texto = null; } }
-  if (m.tipo === 'imagen' && m.mediaId) { try { const { buf, mime } = await bajarMedia(env, m.mediaId, IMG_MAX); if (/^image\/(jpeg|png|webp|gif)$/.test(mime)) imagen = { mime, data: b64(buf) }; } catch (e) {} }
+  // 1) Primero se guarda (sin bajar nada): así un reintento de Meta no vuelve a gastar en transcribir.
+  let texto = taparClaves(m.texto);
   const nuevo = await guardarMsg(db, negocio.id, { convId: conv.id, waMsgId: m.waMessageId, dir: 'in', autor: 'cliente', tipo: m.tipo, texto, cuando: m.cuando });
-  if (!nuevo) return; // Meta reintenta: ya lo procesamos
+  if (!nuevo) return;
   await db.prepare('UPDATE neg_conv SET ultimo_entrante_at = ?1, ultimo_mensaje_at = ?1, sin_leer = sin_leer + 1 WHERE id = ?2').bind(m.cuando, conv.id).run();
+
+  // 2) Controles antes de gastar en IA o en transcripción.
+  if (conv.estado === 'humano') return;                     // lo atiende una persona del negocio desde su panel
   await marcarLeido(env, m.waMessageId, negocio.phone_number_id);
-
-  if (conv.estado === 'humano') return;                     // ya lo atiende una persona del negocio
-  if (negocio.estado === 'pausado') { await derivar(env, negocio, conv, 'la IA está pausada', null); return; }
-
+  if (negocio.estado === 'pausado') { await derivar(env, negocio, conv, 'la IA está pausada', null, true); return; }
   const mes = await db.prepare("SELECT COUNT(*) AS n FROM neg_msg WHERE negocio_id = ?1 AND autor = 'ia' AND creado_at >= ?2").bind(negocio.id, inicioDeMes()).first();
-  if (mes && mes.n >= negocio.tope_ia_mes) { await derivar(env, negocio, conv, 'se llegó al tope de respuestas de la IA del mes', null); return; }
+  if (mes && mes.n >= negocio.tope_ia_mes) { await derivar(env, negocio, conv, 'se llegó al tope de respuestas de la IA del mes', null, true); return; }
   const hora = await db.prepare("SELECT COUNT(*) AS n FROM neg_msg WHERE conv_id = ?1 AND autor = 'ia' AND creado_at > ?2").bind(conv.id, ahora - 3600 * 1000).first();
-  if (hora && hora.n >= MAX_IA_POR_HORA) { await derivar(env, negocio, conv, 'muchos mensajes en una hora', null); return; }
+  if (hora && hora.n >= MAX_IA_POR_HORA) { await derivar(env, negocio, conv, 'muchos mensajes en una hora', null, true); return; }
 
-  if (m.tipo === 'audio' && !texto) { await responderNeg(env, negocio, conv, 'No pude escuchar bien tu nota de voz. ¿Me la escribes o la grabas de nuevo?', []); return; }
+  // 3) Recién aquí se baja el audio o la imagen.
+  let imagen = null;
+  if (m.tipo === 'audio' && m.mediaId) {
+    const au = await db.prepare("SELECT COUNT(*) AS n FROM neg_msg WHERE negocio_id = ?1 AND tipo = 'audio' AND texto IS NOT NULL AND creado_at >= ?2").bind(negocio.id, inicioDeMes()).first();
+    if (!au || au.n < AUDIOS_MES(env)) { try { const { buf, mime } = await bajarMedia(env, m.mediaId, AUDIO_MAX); texto = taparClaves(await transcribir(env, buf, mime)); } catch (e) { texto = null; } }
+    if (texto) await db.prepare('UPDATE neg_msg SET texto = ?1 WHERE wa_msg_id = ?2').bind(String(texto).slice(0, 8000), m.waMessageId).run();
+  }
+  if (m.tipo === 'imagen' && m.mediaId) { try { const { buf, mime } = await bajarMedia(env, m.mediaId, IMG_MAX); if (/^image\/(jpeg|png|webp|gif)$/.test(mime)) imagen = { mime, data: b64(buf) }; } catch (e) {} }
+
+  if (m.tipo === 'audio' && !texto) { await responderNeg(env, negocio, conv, 'No pude escuchar bien tu nota de voz. ¿Me la escribes, por favor?', []); return; }
   if (['documento', 'video', 'ubicacion', 'otro'].includes(m.tipo) && !texto) { await responderNeg(env, negocio, conv, 'Por ahora leo textos, notas de voz e imágenes. ¿Me cuentas por escrito qué necesitas?', []); return; }
 
   const { results: filas } = await db.prepare('SELECT dir, autor, tipo, texto FROM (SELECT * FROM neg_msg WHERE conv_id = ?1 ORDER BY creado_at DESC, id DESC LIMIT 24) ORDER BY creado_at, id').bind(conv.id).all();
@@ -284,17 +322,21 @@ export async function procesarNegocio(env, m) {
   };
   let r;
   try { r = await decidirNegocio(env, negocio, msgs, guardarPedido); }
-  catch (e) { r = { texto: 'Gracias por escribirnos. En un momento te responde una persona del equipo.', derivar: true, motivo: 'error de la IA', etapa: conv.etapa }; }
+  catch (e) { r = { texto: PASAMOS(negocio), derivar: true, motivo: 'error de la IA', etapa: conv.etapa }; }
 
-  let etapa = nuevaEtapaNeg(conv.etapa, nuevosPedidos.length ? 'pedido' : r.etapa);
+  // 4) Ningún monto que no salga de la ficha o del cálculo de este turno.
+  const revision = textoSeguro(r.texto, negocio, nuevosPedidos.map((p) => p.calc));
+  if (!revision.ok) r = { ...r, texto: PASAMOS(negocio), botones: [], derivar: true, motivo: 'la IA mencionó un monto que no está en la ficha (' + revision.raros.map((v) => dinero(v / 100)).join(', ') + ')' };
+
+  const etapa = nuevaEtapaNeg(conv.etapa, nuevosPedidos.length ? 'pedido' : r.etapa);
   const datos = mezclarDatos(conv.datos, r.datos, leerCampos(negocio.campos));
   await db.prepare('UPDATE neg_conv SET etapa = ?1, datos = ?2, resumen = COALESCE(?3, resumen), nombre = COALESCE(nombre, ?4) WHERE id = ?5')
     .bind(etapa, datos, r.resumen ? String(r.resumen).slice(0, 600) : null, r.nombre ? String(r.nombre).slice(0, 80) : null, conv.id).run();
-  await responderNeg(env, negocio, conv, r.texto, r.botones);
+  await responderNeg(env, negocio, conv, r.derivar && !String(r.texto || '').trim() ? PASAMOS(negocio) : r.texto, r.botones);
   for (const p of nuevosPedidos) {
     const quien = r.nombre || conv.nombre || conv.nombre_perfil || 'Un cliente';
     await avisar(env, negocio, `Nuevo pedido por WhatsApp: ${dinero(p.calc.total_cent / 100)}`,
-      `${quien} hizo un pedido (#${p.id}):\n${p.calc.lineas.map((l) => `· ${l.cantidad} × ${l.nombre} = ${dinero(l.subtotal_cent / 100)}`).join('\n')}\nTotal: ${dinero(p.calc.total_cent / 100)}\nNota: ${p.nota || '-'}`);
+      `${quien} (+${conv.wa_id}) hizo un pedido (#${p.id}):\n${p.calc.lineas.map((l) => `· ${l.cantidad} × ${l.nombre} = ${dinero(l.subtotal_cent / 100)}`).join('\n')}\nTotal: ${dinero(p.calc.total_cent / 100)}\nNota: ${p.nota || '-'}`);
   }
   if (r.derivar) await derivar(env, negocio, { ...conv, nombre: conv.nombre || r.nombre }, r.motivo, r.resumen);
 }
