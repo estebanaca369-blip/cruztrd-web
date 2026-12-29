@@ -7,13 +7,15 @@
 // derivada del App Secret de Meta con una etiqueta propia; nunca la misma llave para dos cosas).
 import { enviarTexto, taparClaves } from './whatsapp.js';
 import { xlsx } from './xlsx.js';
-import { json, asegurarEsquema, leerCampos, leerCatalogo, mezclarDatos, ETAPAS_NEG } from './whatsapp-negocio.js';
+import { json, asegurarEsquema, leerCampos, leerCatalogo, leerModulos, inicioDeMes, mezclarDatos, ETAPAS_NEG } from './whatsapp-negocio.js';
+import { verArmado, armar, activar, descartar } from './armar-crm.js';
 
 const VENTANA_MS = 24 * 3600 * 1000;
 const ENLACE_MS = 15 * 60 * 1000;
 const SESION_MS = 30 * 24 * 3600 * 1000;
 const ESTADOS_PEDIDO = ['nuevo', 'confirmado', 'pagado', 'entregado', 'cancelado'];
 const J = (o, s = 200, h = {}) => new Response(JSON.stringify(o), { status: s, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...h } });
+const R = (r) => (r.error ? J({ error: r.error }, r.estado) : J(r));
 
 // ── Firmas ──────────────────────────────────────────────────────────────────────────────────────
 const te = new TextEncoder();
@@ -94,8 +96,6 @@ async function sesionNegocio(env, request) {
   return n && Number(n.sesion_ver) === s.ver ? n : null;
 }
 
-function inicioDeMes(ahora = Date.now()) { const d = new Date(ahora - 5 * 3600 * 1000); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) + 5 * 3600 * 1000; }
-
 // ── Descarga: los contactos y los pedidos son del negocio y se los puede llevar cuando quiera ────────
 const fechaEC = (t) => (t ? new Date(t - 5 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ') : '');   // hora de Ecuador
 async function descargar(db, n) {
@@ -128,12 +128,13 @@ export async function onRequestGet({ request, env }) {
     return J({ conv: { ...conv, datos: JSON.parse(conv.datos || '{}'), ventana_restante_ms: conv.ultimo_entrante_at ? Math.max(0, conv.ultimo_entrante_at + VENTANA_MS - Date.now()) : 0 }, msgs, pedidos: pedidos.map((p) => ({ ...p, items: JSON.parse(p.items) })) });
   }
   if (u.searchParams.get('vista') === 'descargar') return descargar(db, n);
+  if (u.searchParams.get('vista') === 'armar') return R(await verArmado(env, n));
   const mes = inicioDeMes();
   const { results: convs } = await db.prepare('SELECT id, wa_id, nombre, nombre_perfil, datos, etapa, estado, resumen, motivo, sin_leer, ultimo_mensaje_at, derivada_at FROM neg_conv WHERE negocio_id = ?1 ORDER BY (estado = \'humano\') DESC, ultimo_mensaje_at DESC LIMIT 300').bind(n.id).all();
   const { results: pedidos } = await db.prepare('SELECT p.id, p.conv_id, p.items, p.total_cent, p.nota, p.estado, p.creado_at, c.nombre, c.nombre_perfil FROM neg_pedido p JOIN neg_conv c ON c.id = p.conv_id WHERE p.negocio_id = ?1 ORDER BY p.id DESC LIMIT 200').bind(n.id).all();
   const delMes = pedidos.filter((p) => p.creado_at >= mes && p.estado !== 'cancelado');
   return J({
-    negocio: { nombre: n.nombre, logo_url: n.logo_url, color: n.color, telefono: n.telefono, estado: n.estado, campos: leerCampos(n.campos), catalogo: leerCatalogo(n.catalogo) },
+    negocio: { nombre: n.nombre, logo_url: n.logo_url, color: n.color, telefono: n.telefono, estado: n.estado, campos: leerCampos(n.campos), catalogo: leerCatalogo(n.catalogo), modulos: leerModulos(n.modulos) },
     resumen: { contactos: convs.length, esperando: convs.filter((c) => c.estado === 'humano').length, pedidos_mes: delMes.length, ventas_mes_cent: delMes.reduce((a, p) => a + p.total_cent, 0) },
     contactos: convs.map((c) => ({ ...c, datos: JSON.parse(c.datos || '{}') })),
     pedidos: pedidos.map((p) => ({ ...p, items: JSON.parse(p.items) })),
@@ -149,6 +150,10 @@ export async function onRequestPost({ request, env }) {
   if (b.accion === 'entrar') return entrar(env, b);
   const n = await sesionNegocio(env, request); if (!n) return J({ error: 'entrar' }, 401);
   if (b.accion === 'salir') return J({ ok: true }, 200, { 'set-cookie': 'neg=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax' });
+
+  if (b.accion === 'armar') return R(await armar(env, n, b.texto));
+  if (b.accion === 'activar') return R(await activar(env, n, b.ver));
+  if (b.accion === 'descartar') return R(await descartar(env, n));
 
   const ahora = Date.now();
   if (b.accion === 'pedido') {

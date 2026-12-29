@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS negocio (
   tope_ia_mes        INTEGER NOT NULL DEFAULT 1500,     -- respuestas de la IA al mes (cuida el costo)
   sesion_ver         INTEGER NOT NULL DEFAULT 1,        -- sube al cambiar el correo o al cerrar sesiones: invalida las cookies
   creado_at          INTEGER NOT NULL,
-  cancelado_at       INTEGER
+  cancelado_at       INTEGER,
+  modulos            TEXT NOT NULL DEFAULT '{}'         -- JSON {pedidos: false} apaga el módulo; lo que falta va encendido
 );
 
 CREATE TABLE IF NOT EXISTS neg_conv (
@@ -87,3 +88,14 @@ CREATE TABLE IF NOT EXISTS neg_reposo (
 );
 -- A quién ya se le contestó (una vez al día). «quien» es una huella (HMAC), no el número de la persona.
 CREATE TABLE IF NOT EXISTS neg_reposo_aviso (phone_number_id TEXT NOT NULL, quien TEXT NOT NULL, avisado_at INTEGER NOT NULL, PRIMARY KEY (phone_number_id, quien));
+
+-- El chat «Arma tu CRM» del panel: la conversación con la IA y lo que propuso, que no vale hasta que el dueño lo activa.
+CREATE TABLE IF NOT EXISTS neg_armado (
+  negocio_id INTEGER PRIMARY KEY REFERENCES negocio(id),
+  chat       TEXT NOT NULL DEFAULT '[]',   -- JSON [{de: yo|ia, texto}], los últimos 20
+  propuesta  TEXT,                         -- JSON con solo lo que cambia
+  base       TEXT,                         -- cómo estaba la ficha al proponer: si cambió por otro lado, no se activa
+  ver        INTEGER NOT NULL DEFAULT 1,   -- sube con cada cambio: se activa solo lo que el dueño está viendo
+  mes        INTEGER NOT NULL DEFAULT 0,
+  usos       INTEGER NOT NULL DEFAULT 0    -- mensajes del mes
+);

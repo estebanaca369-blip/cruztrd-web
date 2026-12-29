@@ -6,7 +6,7 @@
   const hora = (t) => t ? new Date(t).toLocaleString('es-EC', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
   const ETQ = { nuevo: 'Nuevo', interesado: 'Interesado', pedido: 'Hizo pedido', cliente: 'Cliente', descartado: 'Descartado' };
   const EP = { nuevo: 'Nuevo', confirmado: 'Confirmado', pagado: 'Pagado', entregado: 'Entregado', cancelado: 'Cancelado' };
-  let datos = null, actual = null;
+  let datos = null, actual = null, armado = null, ocupado = false;
 
   function el(tag, props, ...hijos) {
     const e = document.createElement(tag);
@@ -36,12 +36,17 @@
   });
   $('salir').addEventListener('click', async () => { try { await api('POST', { accion: 'salir' }); } catch (e) {} location.href = '/negocio/'; });
 
-  document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click', () => {
-    document.querySelectorAll('nav button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
-    $('tabContactos').hidden = b.dataset.tab !== 'contactos'; $('tabPedidos').hidden = b.dataset.tab !== 'pedidos';
-  }));
+  let pestana = 'contactos';
+  function verTab(tab) {
+    pestana = tab;
+    document.querySelectorAll('nav button').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.tab === tab)));
+    $('tabContactos').hidden = tab !== 'contactos'; $('tabPedidos').hidden = tab !== 'pedidos'; $('tabArmar').hidden = tab !== 'armar';
+    if (tab === 'armar' && !armado) cargarArmado().catch((e) => { if (e.message !== 'entrar') avisoArmar(e.message); });
+  }
+  document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click', () => verTab(b.dataset.tab)));
 
   async function cargar(reabrir = true) {
+    const primera = !datos;
     datos = await api('GET');
     const n = datos.negocio;
     if (n.color) document.documentElement.style.setProperty('--acento', n.color);
@@ -51,6 +56,9 @@
     $('kEsperan').textContent = datos.resumen.esperando; $('kPedidos').textContent = datos.resumen.pedidos_mes;
     $('kVentas').textContent = dinero(datos.resumen.ventas_mes_cent); $('kContactos').textContent = datos.resumen.contactos;
     $('entrar').hidden = true; $('app').hidden = false;
+    document.querySelectorAll('[data-modulo]').forEach((x) => { x.hidden = !n.modulos[x.dataset.modulo]; });
+    if (primera && !n.campos.length && !n.catalogo.length && !datos.contactos.length) verTab('armar');   // panel recién estrenado
+    else if (pestana === 'pedidos' && !n.modulos.pedidos) verTab('contactos');
     pintarLista(); pintarPedidos();
     if (actual && reabrir) abrir(actual);
   }
@@ -127,6 +135,81 @@
         el('td', { text: p.items.map((i) => i.cantidad + ' × ' + i.nombre).join('\n') }), el('td', { text: dinero(p.total_cent) }), el('td', { text: p.nota || '' }), el('td', {}, sel)));
     }
   }
+
+  // ── Arma tu panel: la conversación con la IA y cómo quedaría ──────────────────────────────────
+  function avisoArmar(t) { const a = $('avisoArmar'); a.hidden = !t; a.textContent = t || ''; }
+  async function cargarArmado() { armado = await api('GET', null, '?vista=armar'); pintarArmado(); }
+
+  function burbujaArmar(de, texto) { return el('div', { class: 'b ' + (de === 'yo' ? 'out' : 'in'), text: texto }); }
+  function pintarArmado() {
+    const c = $('charla'); c.replaceChildren();
+    for (const m of armado.chat) c.append(burbujaArmar(m.de, m.texto));
+    c.scrollTop = c.scrollHeight;
+    $('quedanArmar').textContent = armado.quedan <= 15 ? 'Te quedan ' + armado.quedan + ' mensajes en este chat este mes.' : '';
+    $('irVista').hidden = !armado.propuesta;   // en el celular la propuesta queda más abajo
+    pintarVista();
+  }
+  $('irVista').addEventListener('click', () => $('vistaArmar').scrollIntoView({ block: 'start' }));
+
+  function parte(titulo, contenido) { return el('div', {}, el('h3', { text: titulo }), contenido); }
+  const nada = (t) => el('p', { class: 'nada', text: t });
+  const marca = (t) => (t ? el('span', { class: 'marca', text: t }) : null);
+  function pintarVista() {
+    const v = $('vistaArmar'), a = armado.actual, p = armado.propuesta, n = { ...a, ...(p || {}) };
+    v.replaceChildren(el('h2', { text: p ? 'Así quedaría' : 'Así está ahora' }));
+    if (p) {
+      const si = el('button', { class: 'boton', type: 'button', text: 'Activar', onclick: () => cambiarArmado({ accion: 'activar', ver: armado.ver }) });
+      const no = el('button', { class: 'boton sec', type: 'button', text: 'Descartar', onclick: () => cambiarArmado({ accion: 'descartar' }) });
+      si.disabled = no.disabled = ocupado;
+      v.append(el('div', { class: 'activar' }, el('p', { text: 'Revisa los precios y los datos antes de activar: es lo que la IA les dirá a tus clientes.' }), si, no));
+    }
+    const campos = el('ul', { class: 'fichas' });
+    for (const c of n.campos) { const x = a.campos.find((y) => y.clave === c.clave); campos.append(el('li', {}, el('span', { text: c.nombre }), marca(!x ? 'Nuevo' : x.nombre !== c.nombre ? 'Cambia' : ''))); }
+    const fuera = a.campos.filter((x) => !n.campos.some((c) => c.clave === x.clave));
+    for (const x of fuera) campos.append(el('li', { class: 'quita' }, el('span', { text: x.nombre }), marca('Se quita')));
+    v.append(parte('Lo que guardas de cada cliente, además del nombre y el teléfono', campos.children.length ? campos : nada('Todavía nada.')));
+
+    const quitados = a.catalogo.filter((x) => !n.catalogo.some((c) => c.codigo === x.codigo));
+    if (n.catalogo.length || quitados.length) {
+      const cuerpo = el('tbody');
+      for (const c of n.catalogo) {
+        const x = a.catalogo.find((y) => y.codigo === c.codigo);
+        const cambia = x && (x.nombre !== c.nombre || x.precio !== c.precio || x.detalle !== c.detalle);
+        cuerpo.append(el('tr', {}, el('td', {}, el('span', { text: c.nombre }), marca(!x ? 'Nuevo' : cambia ? 'Cambia' : ''), c.detalle ? el('div', { class: 'sub', text: c.detalle }) : null),
+          el('td', { text: (x && x.precio !== c.precio ? dinero(x.precio * 100) + ' → ' : '') + dinero(c.precio * 100) })));
+      }
+      for (const x of quitados) cuerpo.append(el('tr', { class: 'quita' }, el('td', {}, el('span', { text: x.nombre }), marca('Se quita')), el('td', { text: dinero(x.precio * 100) })));
+      v.append(parte('Catálogo', el('table', {}, el('thead', {}, el('tr', {}, el('th', { text: 'Producto o servicio' }), el('th', { text: 'Precio' }))), cuerpo)));
+    } else v.append(parte('Catálogo', nada('Sin productos: la IA no dará precios.')));
+
+    const texto = (k, vacio) => el('div', {}, n[k] ? el('p', { class: 'texto', text: n[k] }) : nada(vacio), p && k in p ? marca('Cambia') : null);
+    v.append(parte('Lo que la IA sabe de tu negocio', texto('conocimiento', 'Todavía nada: cuéntale horarios, dirección y envíos.')));
+    v.append(parte('Cómo te pagan', texto('pago', 'Sin definir: la IA dirá que una persona lo confirma.')));
+    v.append(parte('Pedidos', el('div', {}, el('span', { text: n.pedidos ? 'Encendido: la IA toma pedidos y tú los sigues por estado.' : 'Apagado: la IA atiende y te pasa a quien quiera comprar.' }), p && 'pedidos' in p ? marca('Cambia') : null)));
+    if (fuera.length || (p && p.pedidos === false)) v.append(el('p', { class: 'sub', text: 'Lo que ya guardaste no se borra: solo deja de mostrarse.' }));
+  }
+
+  function trabajando(si) { ocupado = si; $('enviarArmar').disabled = si; $('vistaArmar').querySelectorAll('button').forEach((b) => { b.disabled = si; }); }
+  async function cambiarArmado(cuerpo) {
+    if (ocupado) return;
+    trabajando(true); avisoArmar('');
+    let fallo = '';
+    try { await api('POST', cuerpo); } catch (e) { fallo = e.message; }
+    trabajando(false);
+    if (fallo === 'entrar') return;
+    try { await cargarArmado(); if (cuerpo.accion === 'activar' && !fallo) await cargar(); } catch (e) { fallo = fallo || e.message; }
+    if (fallo !== 'entrar') avisoArmar(fallo);
+    return !fallo;
+  }
+  $('formArmar').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const t = $('textoArmar'), texto = t.value.trim(); if (!texto || ocupado) return;
+    const c = $('charla'); c.append(burbujaArmar('yo', texto), burbujaArmar('ia', 'Armando tu propuesta…')); c.scrollTop = c.scrollHeight;
+    t.value = '';
+    if (!(await cambiarArmado({ accion: 'armar', texto })) && !t.value) t.value = texto;   // si falló, no se pierde lo escrito
+    t.focus();
+  });
+  $('textoArmar').addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && matchMedia('(pointer:fine)').matches) { ev.preventDefault(); $('formArmar').requestSubmit(); } });
 
   async function inicio() {
     const p = new URLSearchParams(location.search);
