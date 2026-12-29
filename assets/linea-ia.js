@@ -18,7 +18,7 @@
       .then(function (r) { return r.json().then(function (j) { return { r: r, j: j }; }); })
       .then(function (x) {
         if (!x.r.ok) throw new Error(x.j.error || 'No se pudo enviar.');
-        estado.className = 'form-status ok'; estado.textContent = 'Listo. Te escribimos a ' + d.correo + ' en un día hábil.'; form.reset();
+        estado.className = 'form-status ok'; estado.textContent = 'Listo. Te escribimos a ' + d.correo + ' en uno o dos días hábiles.'; form.reset();
       })
       .catch(function (e) { estado.className = 'form-status bad'; estado.textContent = e.message + ' También puedes escribir a esteban@cruztrd.com.'; })
       .then(function () { btn.disabled = false; });
