@@ -58,7 +58,7 @@
             // El servidor aún no tiene buzón conectado: el mensaje se entrega por correo o WhatsApp, ya escrito.
             var cuerpo = 'Hola CruzTRD, soy ' + nombre + ' (' + correo + ').\n\n' + mensaje;
             var m = 'mailto:esteban@cruztrd.com?subject=' + encodeURIComponent('Contacto web · ' + nombre) + '&body=' + encodeURIComponent(cuerpo);
-            var w = 'https://wa.me/593988011913?text=' + encodeURIComponent(cuerpo);
+            var w = 'https://wa.me/593963221318?text=' + encodeURIComponent(cuerpo);
             status.innerHTML = 'Tu mensaje está listo. Envíalo con un toque por <a href="' + m + '">correo</a> o por <a href="' + w + '" target="_blank" rel="noopener">WhatsApp</a> y te respondemos enseguida.';
             status.className = 'form-status ok'; try { status.setAttribute('tabindex','-1'); status.scrollIntoView({block:'center'}); status.focus({preventScroll:true}); } catch (e) {}
           } else if (res.ok) {

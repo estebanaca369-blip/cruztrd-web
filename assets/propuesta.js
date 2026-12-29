@@ -331,7 +331,7 @@
     ensure(40); h2('09','Siguiente paso');
     para('Escríbenos y revisamos este plan contigo, sin compromiso.',{size:10.5,gap:1});
     para('esteban@cruztrd.com',{size:10.5,style:'bold',gap:0.5});
-    para('WhatsApp +593 98 801 1913',{size:10.5,style:'bold',gap:0.5});
+    para('WhatsApp +593 96 322 1318',{size:10.5,style:'bold',gap:0.5});
     para('cruztrd.com',{size:10.5,gap:2});
 
     /* Footer en todas las paginas interiores */
