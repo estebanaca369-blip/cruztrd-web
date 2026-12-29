@@ -294,13 +294,21 @@ export function montosPermitidos(negocio, calculados) {
 }
 // Porcentajes y palabras de promoción: solo si la ficha del negocio las tiene («2x1», «envío gratis», «10%»…).
 export function porcentajes(texto) { return [...String(texto || '').matchAll(/(\d{1,3}(?:[.,]\d{1,2})?)\s?(?:%|por\s?ciento)/gi)].map((m) => Number(m[1].replace(',', '.'))); }
-const PROMO = [/\bgratis\b/i, /\bsin\s+costo\b/i, /\bdescuentos?\b/i, /\b\d\s?x\s?\d\b|\b(?:2|dos)\s+por\s+(?:1|uno)\b|\b(?:3|tres)\s+por\s+(?:2|dos)\b(?!\s*d[oó]lares)/i, /\bregalo\b/i, /\bcortes[ií]a\b/i];
+const PROMO = [/\bgratis\b/i, /\bsin\s+costo\b/i, /\bdescuentos?\b/i, /\bcosto\s+cero\b/i, /\bsin\s+(?:re)?cargo\b/i, /\bregalo\b/i, /\bcortes[ií]a\b/i];
+// «2x1», «dos por uno», «3 por 2»… en la forma «2x1». No confunde «3 por 2.50 dólares», «$3 por 2 unidades» ni medidas.
+const NUM = { uno: 1, dos: 2, tres: 3, cuatro: 4 };
+export function nxm(texto) {
+  return [...String(texto || '').matchAll(/(?<![\d$.,])\b(\d|dos|tres|cuatro)\s*(?:x|por)\s*(\d|uno|dos|tres)\b(?![.,]\d|\s*(?:d[oó]lar|usd|centavo|metro|unidad|m\b|cm\b))/gi)]
+    .map((m) => [m[1], m[2]].map((x) => NUM[x.toLowerCase()] || Number(x))).filter(([a, b]) => a > b).map((p) => p.join('x'));
+}
 export function textoSeguro(texto, negocio, calculados) {
   const ok = montosPermitidos(negocio, calculados);
   const raros = montos(texto).filter((v) => !ok.has(v)).map((v) => '$' + (v / 100).toFixed(2));
   const ficha = [negocio.conocimiento, negocio.brief, negocio.pago].join('\n');
   const pctFicha = new Set(porcentajes(ficha));
   for (const v of porcentajes(texto)) if (!pctFicha.has(v)) raros.push(v + '%');
+  const nxmFicha = new Set(nxm(ficha));
+  for (const v of nxm(texto)) if (!nxmFicha.has(v)) raros.push(v);
   for (const re of PROMO) { const m = re.exec(String(texto || '')); if (m && !re.test(ficha)) raros.push('«' + m[0] + '»'); }
   return { ok: raros.length === 0, raros };
 }

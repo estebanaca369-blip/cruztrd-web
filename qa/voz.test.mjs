@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createHmac } from 'node:crypto';
 import { onRequestPost } from '../functions/api/whatsapp.js';
-import { asegurarEsquema, procesarNegocio, cancelarNegocio, terminosAudio, guionVoz, montosHablados, textoSeguro } from '../functions/api/whatsapp-negocio.js';
+import { asegurarEsquema, procesarNegocio, cancelarNegocio, terminosAudio, guionVoz, montosHablados, textoSeguro, nxm } from '../functions/api/whatsapp-negocio.js';
 
 function d1() {
   const s = new DatabaseSync(':memory:');
@@ -125,6 +125,10 @@ test('guion: con cualquier cifra o promoción se lee el texto revisado', () => {
 test('promociones en letras: solo si están en la ficha', () => {
   assert.equal(textoSeguro('Hoy tienes dos por uno', NEG, []).ok, false);
   assert.equal(textoSeguro('Hoy tienes dos por uno', { ...NEG, conocimiento: 'Martes 2x1' }, []).ok, true);
+  assert.equal(textoSeguro('Hoy 2x1', { ...NEG, conocimiento: 'Cupcakes 3 por 2.50 dólares. Mesa de 3 por 2 metros. Lunes 3x2' }, []).ok, false, 'otra promoción no la autoriza');
+  assert.equal(textoSeguro('El envío te sale a costo cero', NEG, []).ok, false);
+  for (const t of ['Son 3 por 2.50 dólares', 'El paquete cuesta $3 por 2 unidades', 'La mesa mide 3 por 2 metros']) assert.deepEqual(nxm(t), []);
+  assert.deepEqual(['dos por uno', '2 x 1', 'cuatro por tres'].flatMap(nxm), ['2x1', '2x1', '4x3']);
 });
 
 test('un aviso con dos clientes: la voz del primero espera a que el segundo tenga su texto', async () => {
