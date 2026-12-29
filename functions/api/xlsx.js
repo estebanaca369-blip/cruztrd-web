@@ -2,7 +2,7 @@
 // conserva el cero inicial, un teléfono no se vuelve 5,93E+11 y un texto que empieza con «=» nunca es una fórmula.
 // hojas: [{ nombre, filas: [[celda, ...], ...] }]; un número va como número (2 decimales) y lo demás como texto.
 const te = new TextEncoder();
-const xml = (v) => String(v).toWellFormed().replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').slice(0, 32000);
+const xml = (v) => String(v).slice(0, 32000).toWellFormed().replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const celda = (v) => (typeof v === 'number' ? `<c s="1"><v>${v}</v></c>` : v == null || v === '' ? '<c/>' : `<c t="inlineStr"><is><t xml:space="preserve">${xml(v)}</t></is></c>`);
 const CAB = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
 const NS = 'http://schemas.openxmlformats.org/', HOJA = `xmlns="${NS}spreadsheetml/2006/main"`, REL = `${NS}officeDocument/2006/relationships`, TIPO = 'application/vnd.openxmlformats-officedocument.spreadsheetml.';

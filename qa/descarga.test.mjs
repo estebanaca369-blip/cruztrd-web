@@ -52,3 +52,9 @@ test('descarga: sin sesión lleva a entrar; una ficha dañada no la tumba; inclu
   for (let i = 0; i < 350; i++) await env.WA_DB.prepare('INSERT INTO neg_conv (negocio_id, wa_id, creada_at) VALUES (1, ?1, 1)').bind('5939' + (10000000 + i)).run();
   assert.equal((await bajar(env)).contactos.length, 1 + 351);
 });
+
+test('excel: un texto larguísimo se corta sin partir un carácter especial', async () => {
+  const { xlsx } = await import('../functions/api/xlsx.js');
+  const t = await xlsx([{ nombre: 'A', filas: [['a'.repeat(31998) + '&fin']] }]).text();
+  assert.ok(t.includes('a&amp;f</t>'));
+});
