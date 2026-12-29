@@ -18,6 +18,7 @@ const VENTANA_MS = 24 * 3600 * 1000;
 const MAX_IA_POR_HORA = 30;      // por cliente: tope de respuestas de la IA (evita abusos de costo)
 const AUDIO_MAX = 16 * 1024 * 1024;
 const IMG_MAX = 5 * 1024 * 1024;
+const VOZ_HASTA_MS = 15000;      // después de este tiempo ya no se empieza una respuesta con voz
 
 // ── Utilidades puras (se prueban sin red) ────────────────────────────────────────────────────────
 export function hex(buf) { return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join(''); }
@@ -292,13 +293,13 @@ export async function transcribir(env, buf, mime, terminos = []) {
 }
 
 // Texto → nota de voz (Ogg Opus, como las de WhatsApp). La voz por defecto es «Norah», la misma de Declárame.
+const VOZ = (env) => env.WA_TTS_VOZ ?? 'kcQkGnn0HAT2JRDQ4Ljp';     // vacía = sin respuestas con voz
+export const vozActiva = (env) => !!env.ELEVENLABS_API_KEY && /^[A-Za-z0-9]{1,40}$/.test(VOZ(env));
 export async function sintetizarVoz(env, texto) {
-  const voz = env.WA_TTS_VOZ ?? 'kcQkGnn0HAT2JRDQ4Ljp';     // vacía = sin respuestas con voz
-  if (!env.ELEVENLABS_API_KEY || !/^[A-Za-z0-9]{1,40}$/.test(voz)) return null;
-  const r = await fetch('https://api.elevenlabs.io/v1/text-to-speech/' + voz + '?output_format=opus_48000_64', {
+  const r = await fetch('https://api.elevenlabs.io/v1/text-to-speech/' + VOZ(env) + '?output_format=opus_48000_64', {
     method: 'POST', headers: { 'xi-api-key': env.ELEVENLABS_API_KEY, 'content-type': 'application/json', accept: 'audio/ogg' },
-    body: JSON.stringify({ text: texto, model_id: env.WA_TTS_MODELO || 'eleven_multilingual_v2', language_code: 'es', voice_settings: { stability: 0.5, similarity_boost: 0.75, style: 0.15, use_speaker_boost: true } }),
-    signal: AbortSignal.timeout(12000),
+    body: JSON.stringify({ text: texto, model_id: env.WA_TTS_MODELO || 'eleven_multilingual_v2', voice_settings: { stability: 0.5, similarity_boost: 0.75, style: 0.15, use_speaker_boost: true } }),
+    signal: AbortSignal.timeout(8000),
   });
   if (!r.ok) throw new Error('ElevenLabs respondió ' + r.status);
   const buf = await r.arrayBuffer();
@@ -312,7 +313,7 @@ export async function enviarNotaDeVoz(env, para, audio, pnid = env.WA_PHONE_NUMB
   fd.append('messaging_product', 'whatsapp');
   fd.append('type', 'audio/ogg');
   fd.append('file', new Blob([audio], { type: 'audio/ogg' }), 'respuesta.ogg');
-  const r = await fetch(GRAPH(env) + '/' + pnid + '/media', { method: 'POST', headers: { authorization: 'Bearer ' + env.WA_TOKEN }, body: fd, signal: AbortSignal.timeout(8000) });
+  const r = await fetch(GRAPH(env) + '/' + pnid + '/media', { method: 'POST', headers: { authorization: 'Bearer ' + env.WA_TOKEN }, body: fd, signal: AbortSignal.timeout(5000) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !j.id) throw new Error('subir audio ' + r.status);
   const d = await graph(env, '/' + pnid + '/messages', { messaging_product: 'whatsapp', to: para, type: 'audio', audio: { id: String(j.id), voice: true } });
@@ -458,12 +459,15 @@ export async function onRequestPost({ request, env, waitUntil }) {
   if (!(await firmaValida(crudo, request.headers.get('x-hub-signature-256'), env.WA_APP_SECRET))) return new Response('firma', { status: 401 });
   let body = null; try { body = JSON.parse(new TextDecoder().decode(crudo)); } catch (e) { return new Response('ok'); }
   const { entrantes, estados } = leerAviso(body);
+  const inicio = Date.now(), voces = [];
   const trabajo = (async () => {
     for (const s of estados) {
       try { await env.WA_DB.prepare('UPDATE wa_msg SET estado = ?1, error = ?2 WHERE wa_msg_id = ?3').bind(s.estado, s.error, s.waMessageId).run(); } catch (e) {}
       try { await env.WA_DB.prepare('UPDATE neg_msg SET estado = ?1, error = ?2 WHERE wa_msg_id = ?3').bind(s.estado, s.error, s.waMessageId).run(); } catch (e) {} // números alquilados (la tabla puede no existir aún)
     }
-    for (const m of entrantes) { try { await procesar(env, m); } catch (e) { try { await env.WA_DB.prepare('INSERT INTO wa_evento (conv_id, tipo, detalle, creado_at) VALUES (NULL, ?1, ?2, ?3)').bind('error_proceso', String(e && e.message || e).slice(0, 300), Date.now()).run(); } catch (e2) {} } }
+    for (const m of entrantes) { try { const voz = await procesar(env, m); if (typeof voz === 'function') voces.push(voz); } catch (e) { try { await env.WA_DB.prepare('INSERT INTO wa_evento (conv_id, tipo, detalle, creado_at) VALUES (NULL, ?1, ?2, ?3)').bind('error_proceso', String(e && e.message || e).slice(0, 300), Date.now()).run(); } catch (e2) {} } }
+    // Las voces van al final, cuando todos ya tienen su respuesta escrita, y solo si queda tiempo (límite: 30 segundos).
+    for (const voz of voces) if (Date.now() - inicio < VOZ_HASTA_MS) await voz();
   })();
   waitUntil(trabajo);
   return new Response('ok');

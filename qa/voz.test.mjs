@@ -2,7 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { asegurarEsquema, procesarNegocio, cancelarNegocio, terminosAudio, guionVoz, montosHablados } from '../functions/api/whatsapp-negocio.js';
+import { createHmac } from 'node:crypto';
+import { onRequestPost } from '../functions/api/whatsapp.js';
+import { asegurarEsquema, procesarNegocio, cancelarNegocio, terminosAudio, guionVoz, montosHablados, textoSeguro } from '../functions/api/whatsapp-negocio.js';
 
 function d1() {
   const s = new DatabaseSync(':memory:');
@@ -32,7 +34,7 @@ async function preparar() {
 const audio = (o) => ({ phoneNumberId: '222', waId: '593911111111', nombre: 'Luis', waMessageId: 'in' + Math.random(), tipo: 'audio', texto: null, mediaId: 'm1', cuando: Date.now(), ...o });
 
 // Simula Meta, ElevenLabs y la IA. stt: respuestas por modelo; tts: estado HTTP de la voz.
-async function correr(env, mensajes, { ia = {}, stt = {}, tts = 200, alHablar } = {}) {
+async function correr(env, mensajes, { ia = {}, stt = {}, tts = 200, alHablar, tambien } = {}) {
   const pasos = [], transcripciones = [], guiones = [], aIA = [];
   const original = globalThis.fetch;
   globalThis.fetch = async (url, op = {}) => {
@@ -49,18 +51,18 @@ async function correr(env, mensajes, { ia = {}, stt = {}, tts = 200, alHablar } 
     if (u === 'https://archivo.meta/x') return new Response(new Uint8Array(50));
     throw new Error('red no simulada: ' + u);
   };
-  try { for (const m of mensajes) await procesarNegocio(env, m); } finally { globalThis.fetch = original; }
+  try { for (const m of mensajes) { const voz = await procesarNegocio(env, m); if (voz) await voz(); } if (tambien) await tambien(); } finally { globalThis.fetch = original; }
   return { pasos, transcripciones, guiones, aIA, eventos: env.WA_DB.crudo.prepare('SELECT tipo, detalle FROM wa_evento').all() };
 }
 const salientes = (env) => env.WA_DB.crudo.prepare("SELECT tipo, texto FROM neg_msg WHERE dir = 'out' ORDER BY id").all();
 
 test('nota de voz: se transcribe con scribe_v3 y contesta primero por escrito y después con voz', async () => {
   const env = await preparar();
-  const r = await correr(env, [audio()], { ia: { voz: 'Cada cupcake cuesta $2.00. ¿Te anoto 6?' } });
+  const r = await correr(env, [audio()], { ia: { voz: 'Los cupcakes te salen en 6.' } });
   assert.deepEqual(r.transcripciones, [{ modelo: 'scribe_v3', terminos: ['Dulce Hogar', 'Torta de chocolate', 'Cupcake'], cifras: 'digits' }]);
   assert.deepEqual(r.pasos.slice(0, 2), ['text', 'subir 222']);
   assert.deepEqual(r.pasos[2].audio, { id: 'media9', voice: true });
-  assert.deepEqual(r.guiones, ['Cada cupcake cuesta 2 dólares. ¿Te anoto 6?']);
+  assert.deepEqual(r.guiones, ['El cupcake cuesta 2 dólares. ¿Te anoto 6?']);
   assert.deepEqual(salientes(env).map((m) => m.tipo), ['texto', 'audio']);
   assert.equal(r.eventos.length, 0);
 });
@@ -85,7 +87,7 @@ test('si no se puede transcribir, pide escribir y queda anotado', async () => {
 
 test('si la voz falla, el cliente igual tiene el texto', async () => {
   const env = await preparar(); const r = await correr(env, [audio()], { tts: 500 });
-  assert.deepEqual(r.pasos, ['text']); assert.equal(salientes(env).length, 1); assert.equal(r.eventos[0].tipo, 'voz_fallida');
+  assert.deepEqual(r.pasos, ['text']); assert.match(salientes(env)[1].texto, /no se pudo enviar/); assert.equal(r.eventos[0].tipo, 'voz_fallida');
 });
 
 test('la voz no gasta el tope de respuestas ni el de audios, no vuelve a la IA y tiene su propio tope', async () => {
@@ -107,12 +109,32 @@ test('si el negocio se cancela mientras se genera la voz, no se manda', async ()
   assert.deepEqual(r.pasos, ['text']); assert.equal(salientes(env).length, 0);
 });
 
-test('guion: una cifra que no está en el texto lo descarta y se lee el texto', () => {
-  const t = 'La torta cuesta $18.50 y sale el sábado.';
-  assert.equal(guionVoz('La torta te sale en $18.50, para el sábado.', t, NEG, []), 'La torta te sale en $18.50, para el sábado.');
-  for (const malo of ['La torta te sale en quince.', 'Te la dejo en $2.00', 'Te sale a mitad de precio', 'Son veintidós dólares', 'Te sale en 18', 'Tienes envío gratis hoy', '', null]) assert.equal(guionVoz(malo, t, NEG, []), t);
+test('una voz que falla también gasta el tope: ElevenLabs ya la cobró', async () => {
+  const env = await preparar(); env.NEG_VOCES_MES = '1';
+  assert.equal((await correr(env, [audio(), audio()], { tts: 500 })).guiones.length, 1);
+});
+
+test('guion: con cualquier cifra o promoción se lee el texto revisado', () => {
+  const t = 'La torta cuesta $18.50, ¿te anoto dos?';
+  for (const malo of ['Lleva dos por uno hoy', 'La torta cuesta $18.50', 'Te sale en quince', 'Te lo dejo a uno cada uno', 'Te sale a mitad de precio', 'Son veintidós dólares', 'Tienes envío gratis hoy', '', null]) assert.equal(guionVoz(malo, t, NEG, []), t);
   assert.equal(guionVoz('Claro que sí, ¿para cuándo la quieres?', t, NEG, []), 'Claro que sí, ¿para cuándo la quieres?');
+  assert.equal(guionVoz(null, 'Paga aquí: https://pay.me/x\nTorta $18.50\nGracias', NEG, []), 'Paga aquí: el enlace que te escribí. Torta $18.50. Gracias');
   assert.equal(guionVoz(null, 'a'.repeat(700), NEG, []), null, 'un texto muy largo no se lee');
+});
+
+test('promociones en letras: solo si están en la ficha', () => {
+  assert.equal(textoSeguro('Hoy tienes dos por uno', NEG, []).ok, false);
+  assert.equal(textoSeguro('Hoy tienes dos por uno', { ...NEG, conocimiento: 'Martes 2x1' }, []).ok, true);
+});
+
+test('un aviso con dos clientes: la voz del primero espera a que el segundo tenga su texto', async () => {
+  const env = { ...(await preparar()), WA_APP_SECRET: 's' };
+  const valor = (de, o) => ({ metadata: { phone_number_id: '222' }, contacts: [{ wa_id: de, profile: { name: 'X' } }], messages: [{ from: de, id: 'w' + de, timestamp: String(Math.floor(Date.now() / 1000)), ...o }] });
+  const cuerpo = JSON.stringify({ object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: valor('593911111111', { type: 'audio', audio: { id: 'm1', mime_type: 'audio/ogg' } }) }, { field: 'messages', value: valor('593922222222', { type: 'text', text: { body: 'hola' } }) }] }] });
+  const firma = 'sha256=' + createHmac('sha256', 's').update(cuerpo).digest('hex');
+  let trabajo;
+  const r = await correr(env, [], { tambien: async () => { await onRequestPost({ request: new Request('https://cruztrd.com/api/whatsapp', { method: 'POST', body: cuerpo, headers: { 'x-hub-signature-256': firma } }), env, waitUntil: (p) => { trabajo = p; } }); await trabajo; } });
+  assert.deepEqual(r.pasos.map((p) => p.type || p), ['text', 'text', 'subir 222', 'audio']);
 });
 
 test('montos dichos como se hablan', () => {
