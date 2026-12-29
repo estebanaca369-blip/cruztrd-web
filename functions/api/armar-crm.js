@@ -2,7 +2,7 @@
 // La IA no programa nada: elige y configura piezas ya hechas (campos, catálogo, información, forma de pago y el módulo
 // Pedidos). Lo que propone queda en un borrador (neg_armado) y nada cambia en el negocio hasta que el dueño toca «Activar».
 //
-// La IA no puede meter números que nadie escribió: todo precio, monto, porcentaje, hora, cuenta o teléfono del borrador
+// La IA no puede meter números que nadie escribió: todo número en cifras, y todo monto o porcentaje en letras,
 // tiene que estar en los mensajes del dueño o en su ficha. Eso no asegura que lo haya puesto donde va (un «20» de «20 años»
 // podría terminar de precio): por eso el dueño revisa la vista previa antes de activar.
 import { taparClaves } from './whatsapp.js';
@@ -33,12 +33,15 @@ export function soloCambios(actual, propuesta) {
 }
 
 // ── Números: qué escribió el dueño y qué puso la IA ─────────────────────────────────────────────
-const PALABRAS = { un: 1, uno: 1, una: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10, once: 11, doce: 12, trece: 13, catorce: 14, quince: 15, dieciseis: 16, diecisiete: 17, dieciocho: 18, diecinueve: 19, veinte: 20, veintiuno: 21, veintidos: 22, veintitres: 23, veinticuatro: 24, veinticinco: 25, veintiseis: 26, veintisiete: 27, veintiocho: 28, veintinueve: 29, treinta: 30, cuarenta: 40, cincuenta: 50, sesenta: 60, setenta: 70, ochenta: 80, noventa: 90, cien: 100, doscientos: 200, trescientos: 300, quinientos: 500, mil: 1000 };
+const CENTAVOS = /(?<![\d.,])(\d{1,2})\s*(?:centavos?|ctvs?|cts)\b/gi;
+const PALABRAS = { un: 1, uno: 1, una: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10, once: 11, doce: 12, trece: 13, catorce: 14, quince: 15, dieciseis: 16, diecisiete: 17, dieciocho: 18, diecinueve: 19, veinte: 20, veintiuno: 21, veintidos: 22, veintitres: 23, veinticuatro: 24, veinticinco: 25, veintiseis: 26, veintisiete: 27, veintiocho: 28, veintinueve: 29, treinta: 30, cuarenta: 40, cincuenta: 50, sesenta: 60, setenta: 70, ochenta: 80, noventa: 90, cien: 100, doscientos: 200, trescientos: 300, cuatrocientos: 400, quinientos: 500, seiscientos: 600, setecientos: 700, ochocientos: 800, novecientos: 900, mil: 1000 };
 const ALGUNA = Object.keys(PALABRAS).join('|');
-const EN_LETRAS = new RegExp(`\\b(${ALGUNA})(?:\\s+y\\s+(${ALGUNA}))?\\b`, 'gi');
-const enCifras = (t) => sinTildes(t).replace(EN_LETRAS, (_, a, b) => String(PALABRAS[a.toLowerCase()] + (b ? PALABRAS[b.toLowerCase()] : 0)));
+const DECENAS = Object.keys(PALABRAS).filter((k) => PALABRAS[k] >= 30 && PALABRAS[k] < 100).join('|'), UNIDADES = Object.keys(PALABRAS).filter((k) => PALABRAS[k] < 10).join('|');
+const EN_LETRAS = new RegExp(`\\b(?:(${DECENAS})\\s+y\\s+(${UNIDADES})|(${ALGUNA}))\\b`, 'gi');   // «treinta y cinco» es uno; «cinco y diez» son dos
+// Sin tildes, los números en letras pasan a cifras y «50 centavos» a 0.5.
+const enCifras = (t) => sinTildes(t).replace(EN_LETRAS, (_, d, u, x) => String(x ? PALABRAS[x.toLowerCase()] : PALABRAS[d.toLowerCase()] + PALABRAS[u.toLowerCase()])).replace(CENTAVOS, (_, n) => String(n / 100));
 const LETRAS_DINERO = new RegExp(`\\b(?:${ALGUNA})(?:\\s+y\\s+(?:${ALGUNA}))?\\s+(?:dolares|centavos|por\\s*ciento)`, 'gi');
-const HORA = /\b([01]?\d|2[0-4])\s?[:h]\s?([0-5]\d)\b/gi;
+const HORA = /\b([01]?\d|2[0-4])[:h]([0-5]\d)\b(?!\s*(?:dolar|usd|\$)|[.,]\d)/gi;
 const NUMERO = /\d+(?:[.,]\d+)*/g;
 const GRUPO = /\d(?:[ \u00a0.\-–—/]{0,3}\d)*/g;          // cuentas y teléfonos escritos por partes
 
@@ -69,7 +72,7 @@ function analizar(fuente) {
 // Lo que hay en el texto de la IA y no salió del dueño ni de su ficha: números de cualquier tipo y promociones.
 export function inventados(texto, fuente) {
   const { ok, largos, horas, promo, nxms } = analizar(String(fuente)), raros = [];
-  let t = sinTildes(texto).replace(LETRAS_DINERO, enCifras);
+  let t = sinTildes(texto).replace(LETRAS_DINERO, enCifras).replace(CENTAVOS, (_, n) => String(n / 100));
   t = t.replace(GRUPO, (g) => (soloDigitos(g).length >= 5 && largos.has(nacional(soloDigitos(g))) ? ' ' : g));
   t = t.replace(HORA, (h, hora, min) => { if (!horas.has(Number(hora) % 12) || (Number(min) && !ok.has(Number(min) * 100))) raros.push(h); return ' '; });
   for (const [x] of t.matchAll(NUMERO)) if (/^\d{5,}$/.test(x) ? !largos.has(nacional(x)) : !valores(x).some((v) => ok.has(v))) raros.push(x);
@@ -103,7 +106,8 @@ export function aplicar(vigente, p, fuente) {
     deseados.forEach((x, i) => {
       let clave = previos[i];
       if (!clave) {
-        const base = sinTildes(x.nombre).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 26) || 'dato';
+        let base = sinTildes(x.nombre).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 26) || 'dato';
+        if (base in {}) base += '_dato';        // «constructor» existe en todo objeto de JavaScript
         clave = base; for (let n = 2; usadas.has(clave) || vigente.campos.some((v) => v.clave === clave); n++) clave = base + '_' + n;
         tomar(clave);
       }
@@ -247,7 +251,7 @@ export async function armar(env, n, textoCrudo, llamarIA = claudeArmar) {
       if (uso) break;
       return d.stop_reason === 'max_tokens' ? error('Es mucho de una vez. Mándame los productos en partes, de unos 40.', 422) : error('No te entendí bien. ¿Me lo dices de otra forma?', 502);
     }
-    uso = u; ({ config, notas, raros } = aplicar(vigente, u.input, fuente));
+    uso = u; ({ config, notas, raros } = aplicar(config || vigente, u.input, fuente));   // la corrección se suma a lo que sí valía
     if (!raros.length) break;
     msgs.push({ role: 'assistant', content: d.content }, { role: 'user', content: [{ type: 'tool_result', tool_use_id: u.id, is_error: true, content: `No se guardó nada. Esto no lo escribió el dueño: ${raros.slice(0, 10).join(', ')}. Llama otra vez a proponer con todos los cambios, copiando los números como él los escribió y sin agregar otros.` }] });
   }

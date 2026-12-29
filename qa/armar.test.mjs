@@ -196,3 +196,19 @@ test('la IA de WhatsApp puede repetir lo que dicen los nombres y detalles del ca
   await guardarNegocio(env, { slug: 'dulce', nombre: 'Dulce Hogar', correo: 'd@e.com', phone_number_id: '222', estado: 'activo', pago: null }, '111');
   assert.deepEqual([JSON.parse(negocio(env).catalogo).length, negocio(env).pago, negocio(env).estado], [1, null, 'activo']);
 });
+
+test('precios como los escribe la gente: centavos, «Combo 1: 12» y dos precios en letras', () => {
+  const p = (t) => [...precios(t)].sort((a, b) => a - b);
+  assert.deepEqual(p('pan a 50 centavos y café a 75 ctvs'), [50, 75]);
+  assert.ok(precios('Combo 1: 12').has(1200)); assert.ok(precios('Combo 1: 12.50').has(1250)); assert.ok(precios('Masaje 1h 30 dólares').has(3000));
+  assert.deepEqual(p('a cinco y diez dólares'), [500, 1000]); assert.deepEqual(p('treinta y cinco'), [3500]);
+  assert.deepEqual(inventados('Pan: $0.50, 50 centavos', 'pan a 50 centavos'), []);
+  assert.ok(inventados('50 centavos', 'a 50 dólares').length); assert.ok(inventados('cuatrocientos dólares', 'hola').length);
+});
+
+test('la corrección se suma a lo que sí valía; un campo «Constructor» no guarda basura', async () => {
+  const env = await preparar(), n = negocio(env), pasos = [{ mensaje: 'a', campos: [{ nombre: 'Constructor' }], catalogo_poner: [{ nombre: 'Torta', precio: 18 }], conocimiento: 'Envío $4' }, { mensaje: 'b', conocimiento: 'Hacemos envíos.' }];
+  await armar(env, n, 'torta a 18, con envío', async () => ({ stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'a', name: 'proponer', input: pasos.shift() }] }));
+  const { propuesta: v } = await verArmado(env, n);
+  assert.deepEqual([v.catalogo.length, v.campos[0].clave, v.conocimiento], [1, 'constructor_dato', 'Hacemos envíos.']);
+});
