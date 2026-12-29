@@ -6,7 +6,7 @@
 // tiene que estar en los mensajes del dueño o en su ficha. Eso no asegura que lo haya puesto donde va (un «20» de «20 años»
 // podría terminar de precio): por eso el dueño revisa la vista previa antes de activar.
 import { taparClaves } from './whatsapp.js';
-import { AV, MODELO, asegurarEsquema, json, leerCampos, leerCatalogo, leerModulos, PROMO, inicioDeMes } from './whatsapp-negocio.js';
+import { AV, MODELO, asegurarEsquema, json, leerCampos, leerCatalogo, leerModulos, PROMO, nxm, inicioDeMes } from './whatsapp-negocio.js';
 
 export const TOPE_ARMADO_MES = 60;       // mensajes al mes por negocio en este chat (aparte del tope de respuestas a clientes)
 const TEXTO_MAX = 6000;
@@ -62,17 +62,18 @@ function analizar(fuente) {
   const f = enCifras(fuente), ok = numerosDe(f), largos = new Set();
   for (const [g] of f.matchAll(GRUPO)) for (const d of [g, ...g.split(/\D+/)]) if (soloDigitos(d).length >= 5) largos.add(nacional(soloDigitos(d)));
   if (/\bmedia\b/i.test(f)) ok.add(3000);
-  analizada = { fuente, ok, largos, horas: new Set([...ok].map((v) => (v / 100) % 12)), promo: PROMO.map((re) => re.test(fuente)) };
+  analizada = { fuente, ok, largos, horas: new Set([...ok].map((v) => (v / 100) % 12)), promo: PROMO.map((re) => re.test(fuente)), nxms: new Set(nxm(fuente)) };
   return analizada;
 }
 
 // Lo que hay en el texto de la IA y no salió del dueño ni de su ficha: números de cualquier tipo y promociones.
 export function inventados(texto, fuente) {
-  const { ok, largos, horas, promo } = analizar(String(fuente)), raros = [];
+  const { ok, largos, horas, promo, nxms } = analizar(String(fuente)), raros = [];
   let t = sinTildes(texto).replace(LETRAS_DINERO, enCifras);
   t = t.replace(GRUPO, (g) => (soloDigitos(g).length >= 5 && largos.has(nacional(soloDigitos(g))) ? ' ' : g));
   t = t.replace(HORA, (h, hora, min) => { if (!horas.has(Number(hora) % 12) || (Number(min) && !ok.has(Number(min) * 100))) raros.push(h); return ' '; });
   for (const [x] of t.matchAll(NUMERO)) if (/^\d{5,}$/.test(x) ? !largos.has(nacional(x)) : !valores(x).some((v) => ok.has(v))) raros.push(x);
+  for (const v of nxm(texto)) if (!nxms.has(v)) raros.push(v);
   PROMO.forEach((re, i) => { const m = re.exec(String(texto || '')); if (m && !promo[i]) raros.push('«' + m[0] + '»'); });
   return [...new Set(raros)];
 }

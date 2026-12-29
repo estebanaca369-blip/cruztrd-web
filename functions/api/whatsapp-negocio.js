@@ -7,7 +7,7 @@
 //   · La IA solo habla del negocio con lo que está en su ficha; si no lo sabe, lo pasa a una persona del negocio.
 //   · Tope de respuestas de la IA por mes y por negocio (tope_ia_mes): el servicio cuesta $19,99 y la IA no puede
 //     costar más que eso.
-import { enviarTexto, marcarLeido, bajarMedia, transcribir, b64, taparClaves, botonesValidos, historialParaIA, hex } from './whatsapp.js';
+import { enviarTexto, marcarLeido, bajarMedia, transcribir, vozActiva, sintetizarVoz, enviarNotaDeVoz, anotarFallo, b64, taparClaves, botonesValidos, historialParaIA, hex } from './whatsapp.js';
 
 export const AV = '2023-06-01';
 export const MODELO = (env) => (env && env.NEG_MODELO) || 'claude-haiku-5-5';
@@ -143,6 +143,10 @@ ${pedidos ? '2. Para vender: cuando el cliente ya sabe qué quiere y cuánto, ll
 5. Guarda en «datos» lo que el cliente te dio de los campos de arriba (con esas claves).
 6. Marca la etapa: nuevo, interesado (pregunta por algo concreto), ${pedidos ? 'pedido (registraste un pedido), ' : ''}descartado (spam o nada que ver).
 
+NOTAS DE VOZ
+- Un mensaje que empieza con «[nota de voz, transcrita]» es un audio del cliente pasado a texto. Puede traer palabras mal reconocidas: guíate por el catálogo y el contexto, y si pide algo, repite en tu respuesta lo que entendiste (producto y cantidad).
+- Cuando el último mensaje del cliente es una nota de voz, el sistema le manda también tu respuesta en audio, después de la escrita. En «voz» puedes darle una versión más natural para escucharla.
+
 LÍMITES
 - Solo hablas de «${n.nombre}» y de lo que vende. Ante otros temas, responde en una línea que solo puedes ayudar con eso.
 - Nunca pidas claves, contraseñas ni datos de tarjetas. Si alguien los envía, dile que no los mande por aquí.
@@ -171,6 +175,7 @@ export const HERRAMIENTAS_NEG = [
       properties: {
         texto: { type: 'string' },
         botones: { type: 'array', items: { type: 'string' }, maxItems: 3, description: 'Hasta 3 botones, máximo 20 caracteres' },
+        voz: { type: 'string', description: 'Solo si el último mensaje del cliente fue una nota de voz: lo mismo que «texto», dicho como se habla. De 1 a 4 frases, máximo 55 palabras, sin listas, enlaces ni emojis. Sin precios ni cantidades: si «texto» los tiene, deja «voz» vacío y el sistema lee «texto». No agregues nada que no esté en «texto» ni te hagas pasar por una persona.' },
         derivar: { type: 'boolean' },
         motivo: { type: 'string' },
         etapa: { type: 'string', enum: ETAPAS_NEG },
@@ -246,11 +251,34 @@ async function responderNeg(env, negocio, conv, texto, botones) {
   const limpio = String(texto || '').trim() || 'Gracias por escribirnos.';
   let ids = [];
   try { ids = await enviarTexto(env, conv.wa_id, limpio, botones, negocio.phone_number_id); }
-  catch (e) { await db.prepare('UPDATE neg_msg SET error = ?1 WHERE id = (SELECT max(id) FROM neg_msg WHERE conv_id = ?2)').bind(String(e.message).slice(0, 200), conv.id).run(); return; }
+  catch (e) { await db.prepare('UPDATE neg_msg SET error = ?1 WHERE id = (SELECT max(id) FROM neg_msg WHERE conv_id = ?2)').bind(String(e.message).slice(0, 200), conv.id).run(); return false; }
   const ahora = Date.now();
   const b = botonesValidos(botones);
   await guardarMsg(db, negocio.id, { convId: conv.id, waMsgId: ids[ids.length - 1] || null, dir: 'out', autor: 'ia', tipo: 'texto', texto: limpio + (b.length ? '\n[botones: ' + b.join(' | ') + ']' : ''), cuando: ahora, estado: 'enviado' });
   await db.prepare('UPDATE neg_conv SET ultimo_mensaje_at = ?1 WHERE id = ?2').bind(ahora, conv.id).run();
+  return true;
+}
+
+// Respuesta con voz, después de la escrita. Si algo falla, el cliente ya tiene el texto: solo se anota.
+async function responderVoz(env, negocio, conv, guion) {
+  const db = env.WA_DB;
+  if (!guion || !vozActiva(env)) return;
+  let fila = null;
+  try {
+    // Se anota antes de generarla: el tope cuenta cada audio que ElevenLabs cobra, llegue o no al cliente.
+    fila = await db.prepare(`INSERT INTO neg_msg (negocio_id, conv_id, dir, autor, tipo, texto, creado_at, estado) SELECT ?1, ?2, 'out', 'ia', 'audio', ?3, ?4, 'generando'
+      WHERE EXISTS (SELECT 1 FROM neg_conv WHERE id = ?2) AND (SELECT COUNT(*) FROM neg_msg WHERE negocio_id = ?1 AND dir = 'out' AND tipo = 'audio' AND creado_at >= ?5) < ?6 RETURNING id`)
+      .bind(negocio.id, conv.id, '[respuesta con voz] ' + guion, Date.now(), inicioDeMes(), VOCES_MES(env)).first();
+    if (!fila) return;                                     // llegó al tope o el negocio se canceló
+    const audio = await sintetizarVoz(env, montosHablados(guion));
+    if (!(await db.prepare('SELECT 1 AS si FROM neg_msg WHERE id = ?1').bind(fila.id).first())) return; // canceló mientras tanto
+    const id = await enviarNotaDeVoz(env, conv.wa_id, audio, negocio.phone_number_id);
+    await db.prepare("UPDATE neg_msg SET wa_msg_id = ?1, estado = 'enviado' WHERE id = ?2").bind(id, fila.id).run();
+  } catch (e) {
+    const error = String((e && e.message) || e).slice(0, 200);
+    if (fila) await db.prepare("UPDATE neg_msg SET texto = '[la respuesta con voz no se pudo enviar]', estado = 'fallido', error = ?1 WHERE id = ?2").bind(error, fila.id).run();
+    await anotarFallo(env, 'voz_fallida', 'negocio ' + negocio.id + ': ' + error);
+  }
 }
 
 async function derivar(env, negocio, conv, motivo, resumen, avisarCliente = false) {
@@ -282,19 +310,64 @@ export function montosPermitidos(negocio, calculados) {
 }
 // Porcentajes y palabras de promoción: solo si la ficha del negocio las tiene («2x1», «envío gratis», «10%»…).
 export function porcentajes(texto) { return [...String(texto || '').matchAll(/(\d{1,3}(?:[.,]\d{1,2})?)\s?(?:%|por\s?ciento)/gi)].map((m) => Number(m[1].replace(',', '.'))); }
-export const PROMO = [/\bgratis\b/i, /\bsin\s+costo\b/i, /\bdescuentos?\b/i, /\b\d\s?x\s?\d\b/i, /\bregalo\b/i, /\bcortes[ií]a\b/i];
+export const PROMO = [/\bgratis\b/i, /\bsin\s+costo\b/i, /\bdescuentos?\b/i, /\bcosto\s+cero\b/i, /\bsin\s+(?:re)?cargo\b/i, /\bregalo\b/i, /\bcortes[ií]a\b/i];
+// «2x1», «dos por uno», «3 por 2»… en la forma «2x1». No confunde «3 por 2.50 dólares», «$3 por 2 unidades» ni medidas.
+const NUM = { uno: 1, dos: 2, tres: 3, cuatro: 4 };
+export function nxm(texto) {
+  return [...String(texto || '').matchAll(/(?<![\d$.,])\b(\d|dos|tres|cuatro)\s*(?:x|por)\s*(\d|uno|dos|tres)\b(?![.,]\d|\s*(?:d[oó]lar|usd|centavo|metro|unidad|m\b|cm\b))/gi)]
+    .map((m) => [m[1], m[2]].map((x) => NUM[x.toLowerCase()] || Number(x))).filter(([a, b]) => a > b).map((p) => p.join('x'));
+}
 export function textoSeguro(texto, negocio, calculados) {
   const ok = montosPermitidos(negocio, calculados);
   const raros = montos(texto).filter((v) => !ok.has(v)).map((v) => '$' + (v / 100).toFixed(2));
   const ficha = textosFicha(negocio).join('\n');
   const pctFicha = new Set(porcentajes(ficha));
   for (const v of porcentajes(texto)) if (!pctFicha.has(v)) raros.push(v + '%');
+  const nxmFicha = new Set(nxm(ficha));
+  for (const v of nxm(texto)) if (!nxmFicha.has(v)) raros.push(v);
   for (const re of PROMO) { const m = re.exec(String(texto || '')); if (m && !re.test(ficha)) raros.push('«' + m[0] + '»'); }
   return { ok: raros.length === 0, raros };
 }
 
+// ── Voz ─────────────────────────────────────────────────────────────────────────────────────────
+// Palabras del negocio para reconocer mejor sus audios (límites de ElevenLabs: 5 palabras y 50 caracteres por término).
+export function terminosAudio(negocio) {
+  const out = [];
+  for (const t of [negocio.nombre, ...leerCatalogo(negocio.catalogo).map((p) => p.nombre)]) {
+    const v = String(t || '').replace(/[<>{}[\]\\]/g, ' ').trim().split(/\s+/).slice(0, 5).join(' ').slice(0, 50).trim();
+    if (v && !out.includes(v)) out.push(v);
+  }
+  return out.slice(0, 100);
+}
+
+const VOZ_MAX = 600; // caracteres: lo que se oye en menos de un minuto
+function limpiarVoz(t) {
+  const v = String(t || '').replace(/https?:\/\/\S+/g, 'el enlace que te escribí').replace(/[\p{Extended_Pictographic}\u{FE0F}]/gu, '').replace(/^\s*(?:\d+[.)]|[-•*])\s+/gm, '').replace(/[«»"*_]/g, '')
+    .replace(/([.,:;!?])?\s*\n\s*/g, (m, p) => (p || '.') + ' ').replace(/\s+/g, ' ').trim();
+  return v.length >= 8 && v.length <= VOZ_MAX ? v : null;
+}
+
+const CIFRAS = /\d|%|\b(?:un d[oó]lar|un[oa]|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|dieci|veint|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien|doscient|trescient|cuatrocient|quinient|seiscient|setecient|ochocient|novecient|mil\b|mill[oó]n|medi[oa]\b|mitad|doble)/i;
+
+// Lo que se dice en voz alta. El guion de la IA solo se usa si no trae ninguna cifra, en números o en letras; con precios o
+// cantidades se lee el mismo texto que ya pasó la revisión. Un texto muy largo no se lee.
+export function guionVoz(voz, texto, negocio, calculados) {
+  const v = limpiarVoz(voz);
+  return v && !CIFRAS.test(v) && textoSeguro(v, negocio, calculados).ok ? v : limpiarVoz(texto);
+}
+
+// «$18.50» → «18 dólares con 50 centavos»: así se oye natural.
+export function montosHablados(t) {
+  return String(t).replace(/(?:US\$|USD\s?|\$)\s?(\d{1,6}(?:[.,]\d{3})*(?:[.,]\d{1,2})?)(?!\d)(?:\s?(?:dólares|dolares|usd)\b)?/gi, (m, n) => {
+    const c = montos('$' + n)[0], d = Math.floor(c / 100), k = c % 100;
+    const dol = d + (d === 1 ? ' dólar' : ' dólares'), cen = k + (k === 1 ? ' centavo' : ' centavos');
+    return !k ? dol : !d ? cen : dol + ' con ' + cen;
+  });
+}
+
 // ── Proceso de un mensaje que llegó a un número alquilado ───────────────────────────────────────
 const AUDIOS_MES = (env) => Number((env && env.NEG_AUDIOS_MES) || 300);
+const VOCES_MES = (env) => Number((env && env.NEG_VOCES_MES) || 100); // respuestas con voz por negocio
 const PASAMOS = (n) => `Gracias por escribirnos. Te va a responder una persona de ${n.nombre} por aquí.`;
 
 export async function procesarNegocio(env, m) {
@@ -319,16 +392,16 @@ export async function procesarNegocio(env, m) {
   if (conv.estado === 'humano') return;                     // lo atiende una persona del negocio desde su panel
   await marcarLeido(env, m.waMessageId, negocio.phone_number_id);
   if (negocio.estado === 'pausado') { await derivar(env, negocio, conv, 'la IA está pausada', null, true); return; }
-  const mes = await db.prepare("SELECT COUNT(*) AS n FROM neg_msg WHERE negocio_id = ?1 AND autor = 'ia' AND creado_at >= ?2").bind(negocio.id, inicioDeMes()).first();
+  const mes = await db.prepare("SELECT COUNT(*) AS n FROM neg_msg WHERE negocio_id = ?1 AND autor = 'ia' AND tipo <> 'audio' AND creado_at >= ?2").bind(negocio.id, inicioDeMes()).first();
   if (mes && mes.n >= negocio.tope_ia_mes) { await derivar(env, negocio, conv, 'se llegó al tope de respuestas de la IA del mes', null, true); return; }
-  const hora = await db.prepare("SELECT COUNT(*) AS n FROM neg_msg WHERE conv_id = ?1 AND autor = 'ia' AND creado_at > ?2").bind(conv.id, ahora - 3600 * 1000).first();
+  const hora = await db.prepare("SELECT COUNT(*) AS n FROM neg_msg WHERE conv_id = ?1 AND autor = 'ia' AND tipo <> 'audio' AND creado_at > ?2").bind(conv.id, ahora - 3600 * 1000).first();
   if (hora && hora.n >= MAX_IA_POR_HORA) { await derivar(env, negocio, conv, 'muchos mensajes en una hora', null, true); return; }
 
   // 3) Recién aquí se baja el audio o la imagen.
   let imagen = null;
   if (m.tipo === 'audio' && m.mediaId) {
-    const au = await db.prepare("SELECT COUNT(*) AS n FROM neg_msg WHERE negocio_id = ?1 AND tipo = 'audio' AND texto IS NOT NULL AND creado_at >= ?2").bind(negocio.id, inicioDeMes()).first();
-    if (!au || au.n < AUDIOS_MES(env)) { try { const { buf, mime } = await bajarMedia(env, m.mediaId, AUDIO_MAX); texto = taparClaves(await transcribir(env, buf, mime)); } catch (e) { texto = null; } }
+    const au = await db.prepare("SELECT COUNT(*) AS n FROM neg_msg WHERE negocio_id = ?1 AND dir = 'in' AND tipo = 'audio' AND texto IS NOT NULL AND creado_at >= ?2").bind(negocio.id, inicioDeMes()).first();
+    if (!au || au.n < AUDIOS_MES(env)) { try { const { buf, mime } = await bajarMedia(env, m.mediaId, AUDIO_MAX); texto = taparClaves(await transcribir(env, buf, mime, terminosAudio(negocio))); } catch (e) { texto = null; } }
     if (texto) await db.prepare('UPDATE neg_msg SET texto = ?1 WHERE wa_msg_id = ?2').bind(String(texto).slice(0, 8000), m.waMessageId).run();
   }
   if (m.tipo === 'imagen' && m.mediaId) { try { const { buf, mime } = await bajarMedia(env, m.mediaId, IMG_MAX); if (/^image\/(jpeg|png|webp|gif)$/.test(mime)) imagen = { mime, data: b64(buf) }; } catch (e) {} }
@@ -340,7 +413,7 @@ export async function procesarNegocio(env, m) {
   if (m.tipo === 'audio' && !texto) { await responderNeg(env, negocio, conv, 'No pude escuchar bien tu nota de voz. ¿Me la escribes, por favor?', []); return; }
   if (['documento', 'video', 'ubicacion', 'otro'].includes(m.tipo) && !texto) { await responderNeg(env, negocio, conv, 'Por ahora leo textos, notas de voz e imágenes. ¿Me cuentas por escrito qué necesitas?', []); return; }
 
-  const { results: filas } = await db.prepare('SELECT dir, autor, tipo, texto FROM (SELECT * FROM neg_msg WHERE conv_id = ?1 ORDER BY creado_at DESC, id DESC LIMIT 24) ORDER BY creado_at, id').bind(conv.id).all();
+  const { results: filas } = await db.prepare("SELECT dir, autor, tipo, texto FROM (SELECT * FROM neg_msg WHERE conv_id = ?1 AND NOT (dir = 'out' AND tipo = 'audio') ORDER BY creado_at DESC, id DESC LIMIT 24) ORDER BY creado_at, id").bind(conv.id).all();
   const msgs = historialParaIA(filas, imagen);
   if (!msgs.length) return;
 
@@ -360,19 +433,24 @@ export async function procesarNegocio(env, m) {
 
   // 4) Ningún monto que no salga de la ficha o del cálculo de este turno.
   const revision = textoSeguro(r.texto, negocio, nuevosPedidos.map((p) => p.calc));
-  if (!revision.ok) r = { ...r, texto: PASAMOS(negocio), botones: [], derivar: true, motivo: 'la IA ofreció algo que no está en la ficha (' + revision.raros.join(', ') + ')' };
+  if (!revision.ok) r = { ...r, texto: PASAMOS(negocio), voz: null, botones: [], derivar: true, motivo: 'la IA ofreció algo que no está en la ficha (' + revision.raros.join(', ') + ')' };
 
   const etapa = nuevaEtapaNeg(conv.etapa, nuevosPedidos.length ? 'pedido' : r.etapa);
   const datos = mezclarDatos(conv.datos, r.datos, leerCampos(negocio.campos));
   await db.prepare('UPDATE neg_conv SET etapa = ?1, datos = ?2, resumen = COALESCE(?3, resumen), nombre = COALESCE(nombre, ?4) WHERE id = ?5')
     .bind(etapa, datos, r.resumen ? String(r.resumen).slice(0, 600) : null, r.nombre ? String(r.nombre).slice(0, 80) : null, conv.id).run();
-  await responderNeg(env, negocio, conv, r.derivar && !String(r.texto || '').trim() ? PASAMOS(negocio) : r.texto, r.botones);
+  const escrito = r.derivar && !String(r.texto || '').trim() ? PASAMOS(negocio) : r.texto;
+  const enviado = await responderNeg(env, negocio, conv, escrito, r.botones);
   for (const p of nuevosPedidos) {
     const quien = r.nombre || conv.nombre || conv.nombre_perfil || 'Un cliente';
     await avisar(env, negocio, `Nuevo pedido por WhatsApp: ${dinero(p.calc.total_cent / 100)}`,
       `${quien} (+${conv.wa_id}) hizo un pedido (#${p.id}):\n${p.calc.lineas.map((l) => `· ${l.cantidad} × ${l.nombre} = ${dinero(l.subtotal_cent / 100)}`).join('\n')}\nTotal: ${dinero(p.calc.total_cent / 100)}\nNota: ${p.nota || '-'}`);
   }
   if (r.derivar) await derivar(env, negocio, { ...conv, nombre: conv.nombre || r.nombre }, r.motivo, r.resumen);
+
+  // 5) Si habló, también se le contesta con voz. Se devuelve como tarea para que quien llama la corra al final, cuando ya
+  //    atendió a todos: Cloudflare corta el proceso a los 30 segundos y la voz es lo único que se puede perder.
+  if (m.tipo === 'audio' && enviado) return () => responderVoz(env, negocio, conv, guionVoz(r.voz, escrito, negocio, nuevosPedidos.map((p) => p.calc)));
 }
 
 // ── Cancelación, reposo y reciclaje del número ──────────────────────────────────────────────────
@@ -474,7 +552,7 @@ export async function guardarNegocio(env, b, numeroCruztrd) {
     await db.prepare(`INSERT INTO negocio (slug, phone_number_id, telefono, nombre, logo_url, color, correo, brief, conocimiento, campos, catalogo, pago, estado, tope_ia_mes, creado_at, sesion_ver)
       VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?17)
       ON CONFLICT(slug) DO UPDATE SET phone_number_id = excluded.phone_number_id, telefono = excluded.telefono, nombre = excluded.nombre, logo_url = excluded.logo_url,
-        color = excluded.color, correo = excluded.correo, brief = excluded.brief, 
+        color = excluded.color, correo = excluded.correo, brief = excluded.brief,
         conocimiento = CASE WHEN ?18 = 1 THEN excluded.conocimiento ELSE negocio.conocimiento END, campos = CASE WHEN ?19 = 1 THEN excluded.campos ELSE negocio.campos END,
         catalogo = CASE WHEN ?20 = 1 THEN excluded.catalogo ELSE negocio.catalogo END, pago = CASE WHEN ?21 = 1 THEN excluded.pago ELSE negocio.pago END, estado = excluded.estado, tope_ia_mes = excluded.tope_ia_mes,
         sesion_ver = negocio.sesion_ver + CASE WHEN excluded.correo <> negocio.correo OR ?16 = 1 THEN 1 ELSE 0 END,
@@ -492,7 +570,7 @@ export async function listaNegocios(env) {
   const mes = inicioDeMes();
   const { results } = await db.prepare(`SELECT n.id, n.slug, n.nombre, n.telefono, n.phone_number_id, n.estado, n.correo, n.tope_ia_mes,
       (SELECT count(*) FROM neg_conv c WHERE c.negocio_id = n.id) AS contactos,
-      (SELECT count(*) FROM neg_msg m WHERE m.negocio_id = n.id AND m.autor = 'ia' AND m.creado_at >= ?1) AS ia_mes,
+      (SELECT count(*) FROM neg_msg m WHERE m.negocio_id = n.id AND m.autor = 'ia' AND m.tipo <> 'audio' AND m.creado_at >= ?1) AS ia_mes,
       (SELECT count(*) FROM neg_pedido p WHERE p.negocio_id = n.id AND p.creado_at >= ?1) AS pedidos_mes,
       (SELECT coalesce(sum(total_cent), 0) FROM neg_pedido p WHERE p.negocio_id = n.id AND p.creado_at >= ?1 AND p.estado <> 'cancelado') AS ventas_mes_cent
     FROM negocio n ORDER BY n.estado = 'cancelado', n.nombre`).bind(mes).all();
