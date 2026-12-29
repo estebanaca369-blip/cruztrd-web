@@ -212,7 +212,7 @@ test('flujo: si la IA inventa un precio, no se manda y pasa a una persona', asyn
   assert.ok(!red.enviados.some((e) => JSON.stringify(e.b).includes('$5')));
   assert.match(JSON.stringify(red.enviados.at(-1).b), /una persona de Dulce Hogar/);
   const c = await env.WA_DB.prepare('SELECT estado, motivo FROM neg_conv').first();
-  assert.equal(c.estado, 'humano'); assert.match(c.motivo, /monto/);
+  assert.equal(c.estado, 'humano'); assert.match(c.motivo, /no está en la ficha/);
 });
 
 test('flujo: audio de una conversación atendida por una persona no se transcribe', async () => {
@@ -229,15 +229,20 @@ function req(url, { metodo = 'GET', cuerpo, cookie, origen = 'https://cruztrd.co
   const h = new Headers(); if (cookie) h.set('cookie', cookie); if (origen) h.set('origin', origen); if (cuerpo) h.set('content-type', 'application/json');
   return new Request('https://cruztrd.com' + url, { method: metodo, headers: h, body: cuerpo ? JSON.stringify(cuerpo) : undefined });
 }
-async function sesion(env, slug) { const v = String(Date.now() + 3600e3); return `neg=${slug}.${v}.${await panel.firmar(env, 'sesion', slug, v)}`; }
+async function sesion(env, slug, ver = 1) { return (await panel.cookieSesion(env, slug, ver)).split(';')[0]; }
 
 test('panel: sin sesión no hay datos; sesión falsa o vencida no entra', async () => {
   const env = await preparar(); env.WA_APP_SECRET = 's';
   assert.equal((await panel.onRequestGet({ request: req('/api/negocio'), env })).status, 401);
-  assert.equal(await panel.sesionValida(env, 'neg=dulce.9999999999999.' + 'a'.repeat(64)), null);
+  assert.equal(await panel.sesionValida(env, 'neg=dulce.9999999999999.1.' + 'a'.repeat(64)), null);
   const v = String(Date.now() - 1000);
-  assert.equal(await panel.sesionValida(env, `neg=dulce.${v}.${await panel.firmar(env, 'sesion', 'dulce', v)}`), null);
-  assert.equal(await panel.sesionValida(env, await sesion(env, 'dulce')), 'dulce');
+  assert.equal(await panel.sesionValida(env, `neg=dulce.${v}.1.${await panel.firmar(env, 'sesion', 'dulce', v, '1')}`), null);
+  assert.deepEqual(await panel.sesionValida(env, await sesion(env, 'dulce')), { slug: 'dulce', ver: 1 });
+  // Cambiar el correo cierra las sesiones abiertas.
+  const ck = await sesion(env, 'dulce');
+  assert.equal((await panel.onRequestGet({ request: req('/api/negocio', { cookie: ck }), env })).status, 200);
+  await guardarNegocio(env, { slug: 'dulce', nombre: 'Dulce Hogar', correo: 'nueva@ejemplo.com', phone_number_id: '222' }, '111');
+  assert.equal((await panel.onRequestGet({ request: req('/api/negocio', { cookie: ck }), env })).status, 401);
 });
 
 test('panel: el enlace entra una sola vez y no dice si el negocio existe', async () => {
@@ -249,11 +254,24 @@ test('panel: el enlace entra una sola vez y no dice si el negocio existe', async
     b = await (await panel.onRequestPost({ request: req('/api/negocio', { metodo: 'POST', cuerpo: { accion: 'enlace', n: 'no-existe' } }), env })).json();
   } finally { globalThis.fetch = original; }
   assert.equal(a.mensaje, b.mensaje); assert.equal(correos.length, 1); assert.deepEqual(correos[0].to, ['duena@ejemplo.com']);
-  const enlace = /https:\S+/.exec(correos[0].text)[0];
-  const r1 = await panel.onRequestGet({ request: req(new URL(enlace).pathname + new URL(enlace).search), env });
-  assert.equal(r1.status, 302); assert.match(r1.headers.get('set-cookie'), /^neg=dulce\./);
-  const r2 = await panel.onRequestGet({ request: req(new URL(enlace).pathname + new URL(enlace).search), env });
-  assert.match(r2.headers.get('location'), /error=enlace/);
+  const enlace = new URL(/https:\S+/.exec(correos[0].text)[0]);
+  // Abrir el enlace (como haría un antivirus) no lo gasta: solo lleva a la página con el botón.
+  const g = await panel.onRequestGet({ request: req(enlace.pathname + enlace.search), env });
+  assert.equal(g.status, 302); assert.equal(g.headers.get('set-cookie'), null);
+  const q = new URL(g.headers.get('location')).searchParams;
+  const cuerpo = { accion: 'entrar', n: q.get('n'), v: q.get('v'), t: q.get('t') };
+  const r1 = await panel.onRequestPost({ request: req('/api/negocio', { metodo: 'POST', cuerpo }), env });
+  assert.equal(r1.status, 200); assert.match(r1.headers.get('set-cookie'), /^neg=dulce\./);
+  const r2 = await panel.onRequestPost({ request: req('/api/negocio', { metodo: 'POST', cuerpo }), env });
+  assert.equal(r2.status, 400);
+});
+
+test('montos: porcentajes y promociones solo si están en la ficha', () => {
+  const n = { catalogo: CAT, conocimiento: 'Los martes 2x1 en cupcakes.', pago: '' };
+  assert.equal(textoSeguro('Te doy 30% de descuento', n, []).ok, false);
+  assert.equal(textoSeguro('Te lo mando gratis', n, []).ok, false);
+  assert.equal(textoSeguro('Los martes hay 2x1', n, []).ok, true);
+  assert.equal(textoSeguro('Hoy 30% en tortas', { ...n, conocimiento: 'Diciembre: 30% en tortas' }, []).ok, true);
 });
 
 test('panel: cada negocio ve y cambia solo lo suyo; responde desde su número', async () => {

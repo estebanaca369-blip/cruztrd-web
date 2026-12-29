@@ -22,7 +22,7 @@ const ESQUEMA_OK = new WeakSet(); // una vez por base y por instancia del worker
 export async function asegurarEsquema(db) {
   if (ESQUEMA_OK.has(db)) return;
   await db.batch([
-    db.prepare(`CREATE TABLE IF NOT EXISTS negocio (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, phone_number_id TEXT UNIQUE, telefono TEXT, nombre TEXT NOT NULL, logo_url TEXT, color TEXT, correo TEXT NOT NULL, brief TEXT, conocimiento TEXT, campos TEXT NOT NULL DEFAULT '[]', catalogo TEXT NOT NULL DEFAULT '[]', pago TEXT, estado TEXT NOT NULL DEFAULT 'piloto', tope_ia_mes INTEGER NOT NULL DEFAULT 1500, creado_at INTEGER NOT NULL, cancelado_at INTEGER)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS negocio (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, phone_number_id TEXT UNIQUE, telefono TEXT, nombre TEXT NOT NULL, logo_url TEXT, color TEXT, correo TEXT NOT NULL, brief TEXT, conocimiento TEXT, campos TEXT NOT NULL DEFAULT '[]', catalogo TEXT NOT NULL DEFAULT '[]', pago TEXT, estado TEXT NOT NULL DEFAULT 'piloto', tope_ia_mes INTEGER NOT NULL DEFAULT 1500, sesion_ver INTEGER NOT NULL DEFAULT 1, creado_at INTEGER NOT NULL, cancelado_at INTEGER)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS neg_conv (id INTEGER PRIMARY KEY AUTOINCREMENT, negocio_id INTEGER NOT NULL REFERENCES negocio(id), wa_id TEXT NOT NULL, nombre_perfil TEXT, nombre TEXT, datos TEXT NOT NULL DEFAULT '{}', etapa TEXT NOT NULL DEFAULT 'nuevo', estado TEXT NOT NULL DEFAULT 'ia', resumen TEXT, motivo TEXT, sin_leer INTEGER NOT NULL DEFAULT 0, creada_at INTEGER NOT NULL, ultimo_entrante_at INTEGER, ultimo_mensaje_at INTEGER, derivada_at INTEGER, UNIQUE (negocio_id, wa_id))`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_neg_conv_ult ON neg_conv (negocio_id, ultimo_mensaje_at DESC)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS neg_msg (id INTEGER PRIMARY KEY AUTOINCREMENT, negocio_id INTEGER NOT NULL, conv_id INTEGER NOT NULL REFERENCES neg_conv(id), wa_msg_id TEXT UNIQUE, dir TEXT NOT NULL, autor TEXT NOT NULL, tipo TEXT NOT NULL, texto TEXT, creado_at INTEGER NOT NULL, estado TEXT, error TEXT)`),
@@ -261,9 +261,16 @@ export function montosPermitidos(negocio, calculados) {
   for (const c of calculados) { ok.add(c.total_cent); for (const l of c.lineas) { ok.add(l.subtotal_cent); ok.add(Math.round(l.precio * 100)); } }
   return ok;
 }
+// Porcentajes y palabras de promoción: solo si la ficha del negocio las tiene («2x1», «envío gratis», «10%»…).
+export function porcentajes(texto) { return [...String(texto || '').matchAll(/(\d{1,3}(?:[.,]\d{1,2})?)\s?(?:%|por\s?ciento)/gi)].map((m) => Number(m[1].replace(',', '.'))); }
+const PROMO = [/\bgratis\b/i, /\bsin\s+costo\b/i, /\bdescuentos?\b/i, /\b\d\s?x\s?\d\b/i, /\bregalo\b/i, /\bcortes[ií]a\b/i];
 export function textoSeguro(texto, negocio, calculados) {
   const ok = montosPermitidos(negocio, calculados);
-  const raros = montos(texto).filter((v) => !ok.has(v));
+  const raros = montos(texto).filter((v) => !ok.has(v)).map((v) => '$' + (v / 100).toFixed(2));
+  const ficha = [negocio.conocimiento, negocio.brief, negocio.pago].join('\n');
+  const pctFicha = new Set(porcentajes(ficha));
+  for (const v of porcentajes(texto)) if (!pctFicha.has(v)) raros.push(v + '%');
+  for (const re of PROMO) { const m = re.exec(String(texto || '')); if (m && !re.test(ficha)) raros.push('«' + m[0] + '»'); }
   return { ok: raros.length === 0, raros };
 }
 
@@ -326,7 +333,7 @@ export async function procesarNegocio(env, m) {
 
   // 4) Ningún monto que no salga de la ficha o del cálculo de este turno.
   const revision = textoSeguro(r.texto, negocio, nuevosPedidos.map((p) => p.calc));
-  if (!revision.ok) r = { ...r, texto: PASAMOS(negocio), botones: [], derivar: true, motivo: 'la IA mencionó un monto que no está en la ficha (' + revision.raros.map((v) => dinero(v / 100)).join(', ') + ')' };
+  if (!revision.ok) r = { ...r, texto: PASAMOS(negocio), botones: [], derivar: true, motivo: 'la IA ofreció algo que no está en la ficha (' + revision.raros.join(', ') + ')' };
 
   const etapa = nuevaEtapaNeg(conv.etapa, nuevosPedidos.length ? 'pedido' : r.etapa);
   const datos = mezclarDatos(conv.datos, r.datos, leerCampos(negocio.campos));
@@ -372,8 +379,9 @@ export async function guardarNegocio(env, b, numeroCruztrd) {
       ON CONFLICT(slug) DO UPDATE SET phone_number_id = excluded.phone_number_id, telefono = excluded.telefono, nombre = excluded.nombre, logo_url = excluded.logo_url,
         color = excluded.color, correo = excluded.correo, brief = excluded.brief, conocimiento = excluded.conocimiento, campos = excluded.campos, catalogo = excluded.catalogo,
         pago = excluded.pago, estado = excluded.estado, tope_ia_mes = excluded.tope_ia_mes,
+        sesion_ver = negocio.sesion_ver + CASE WHEN excluded.correo <> negocio.correo OR ?16 = 1 THEN 1 ELSE 0 END,
         cancelado_at = CASE WHEN excluded.estado = 'cancelado' THEN COALESCE(negocio.cancelado_at, ?15) ELSE NULL END`)
-      .bind(n.slug, n.phone_number_id, n.telefono, n.nombre, n.logo_url, n.color, n.correo, n.brief, n.conocimiento, n.campos, n.catalogo, n.pago, n.estado, n.tope_ia_mes, ahora).run();
+      .bind(n.slug, n.phone_number_id, n.telefono, n.nombre, n.logo_url, n.color, n.correo, n.brief, n.conocimiento, n.campos, n.catalogo, n.pago, n.estado, n.tope_ia_mes, ahora, b && b.cerrar_sesiones ? 1 : 0).run(); // cambiar el correo o pedirlo cierra las sesiones abiertas
   } catch (e) {
     if (/UNIQUE/i.test(String(e.message)) && /phone_number_id/i.test(String(e.message))) return { error: 'ese número ya está asignado a otro negocio' };
     throw e;

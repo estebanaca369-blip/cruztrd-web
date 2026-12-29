@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS negocio (
   pago               TEXT,                              -- cómo le pagan al negocio (lo dice la IA tal cual)
   estado             TEXT NOT NULL DEFAULT 'piloto',    -- piloto | activo | pausado | cancelado
   tope_ia_mes        INTEGER NOT NULL DEFAULT 1500,     -- respuestas de la IA al mes (cuida el costo)
+  sesion_ver         INTEGER NOT NULL DEFAULT 1,        -- sube al cambiar el correo o al cerrar sesiones: invalida las cookies
   creado_at          INTEGER NOT NULL,
   cancelado_at       INTEGER
 );

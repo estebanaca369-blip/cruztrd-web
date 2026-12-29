@@ -128,6 +128,20 @@
     }
   }
 
-  cargar().catch((e) => { if (e.message !== 'entrar') mostrarEntrar(); });
+  async function inicio() {
+    const p = new URLSearchParams(location.search);
+    if (p.get('entrar') === '1') {
+      $('app').hidden = true; $('entrar').hidden = false; $('formEntrar').hidden = true; $('introEntrar').hidden = true;
+      const a = $('avisoEntrar'); a.hidden = false; a.className = 'aviso'; a.textContent = 'Toca el botón para entrar a tu panel.';
+      const b = el('button', { class: 'boton', type: 'button', text: 'Entrar', style: 'margin-top:12px' });
+      b.addEventListener('click', async () => {
+        try { await api('POST', { accion: 'entrar', n: p.get('n'), v: p.get('v'), t: p.get('t') }); history.replaceState(null, '', '/negocio/'); $('formEntrar').hidden = false; $('introEntrar').hidden = false; $('avisoEntrar').hidden = true; b.remove(); await cargar(); }
+        catch (e) { a.className = 'aviso error'; a.textContent = e.message; $('formEntrar').hidden = false; $('introEntrar').hidden = false; b.remove(); }
+      });
+      a.after(b); b.focus(); return;
+    }
+    await cargar();
+  }
+  inicio().catch((e) => { if (e.message !== 'entrar') mostrarEntrar(); });
   setInterval(() => { if (!$('app').hidden && document.visibilityState === 'visible') cargar(false).catch(() => {}); }, 30000); // sin rehacer la conversación abierta: no borra lo que estás escribiendo
 })();

@@ -3,7 +3,7 @@
 // responder cuando la IA se la pasa. Cada negocio ve SOLO lo suyo (todo se filtra por su negocio_id).
 //
 // Entrada sin contraseña: el dueño pide un enlace, le llega a su correo (el de la ficha), vale 15 minutos y una sola
-// vez; al abrirlo queda una cookie firmada por 30 días. Las firmas usan NEG_SECRETO (o, si falta, una llave
+// vez; al tocar «Entrar» queda una cookie firmada por 30 días. Las firmas usan NEG_SECRETO (o, si falta, una llave
 // derivada del App Secret de Meta con una etiqueta propia; nunca la misma llave para dos cosas).
 import { enviarTexto, taparClaves } from './whatsapp.js';
 import { asegurarEsquema, leerCampos, leerCatalogo, mezclarDatos, ETAPAS_NEG } from './whatsapp-negocio.js';
@@ -26,31 +26,42 @@ export async function llave(env) {
 function iguales(a, b) { if (a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i); return d === 0; }
 
 export async function firmar(env, tipo, slug, vence, extra = '') { const k = await llave(env); return k ? hmac(k, [tipo, slug, vence, extra].join('|')) : null; }
+// Cookie: neg=<slug>.<vence>.<versión>.<firma>. La versión es negocio.sesion_ver: si el equipo la sube (cambio de
+// correo o «cerrar sesiones»), todas las cookies anteriores dejan de servir.
 export async function sesionValida(env, cookie, ahora = Date.now()) {
-  const m = /(?:^|;\s*)neg=([a-z0-9-]{3,40})\.(\d{10,14})\.([0-9a-f]{64})/.exec(cookie || '');
+  const m = /(?:^|;\s*)neg=([a-z0-9-]{3,40})\.(\d{10,14})\.(\d{1,9})\.([0-9a-f]{64})/.exec(cookie || '');
   if (!m) return null;
-  const [, slug, vence, firma] = m;
+  const [, slug, vence, ver, firma] = m;
   if (Number(vence) < ahora) return null;
-  const esperada = await firmar(env, 'sesion', slug, vence);
-  return esperada && iguales(esperada, firma) ? slug : null;
+  const esperada = await firmar(env, 'sesion', slug, vence, ver);
+  return esperada && iguales(esperada, firma) ? { slug, ver: Number(ver) } : null;
+}
+export async function cookieSesion(env, slug, ver) {
+  const sv = String(Date.now() + SESION_MS);
+  return `neg=${slug}.${sv}.${ver}.${await firmar(env, 'sesion', slug, sv, String(ver))}; Path=/; Max-Age=${SESION_MS / 1000}; HttpOnly; Secure; SameSite=Lax`;
 }
 
 // ── Rutas ───────────────────────────────────────────────────────────────────────────────────────
 async function negocioDe(env, slug) { return env.WA_DB.prepare("SELECT * FROM negocio WHERE slug = ?1 AND estado <> 'cancelado'").bind(slug).first(); }
 
-async function entrar(env, u) {
-  const slug = String(u.searchParams.get('n') || ''), vence = String(u.searchParams.get('v') || ''), t = String(u.searchParams.get('t') || '');
-  const malo = () => Response.redirect(new URL('/negocio/?error=enlace', u).toString(), 302);
-  if (!/^[a-z0-9-]{3,40}$/.test(slug) || !/^\d{10,14}$/.test(vence) || !/^[0-9a-f]{64}$/.test(t) || Number(vence) < Date.now()) return malo();
+// El enlace del correo solo abre la página con un botón «Entrar»: la sesión se crea en el POST. Así, los antivirus
+// de correo que abren los enlaces para revisarlos no gastan el enlace de un solo uso.
+function abrirEnlace(u) {
+  const destino = new URL('/negocio/', u);
+  for (const k of ['n', 'v', 't']) destino.searchParams.set(k, String(u.searchParams.get(k) || '').slice(0, 80));
+  destino.searchParams.set('entrar', '1');
+  return Response.redirect(destino.toString(), 302);
+}
+async function entrar(env, b) {
+  const slug = String(b.n || ''), vence = String(b.v || ''), t = String(b.t || '');
+  const malo = J({ error: 'Ese enlace ya se usó o venció. Pide uno nuevo.' }, 400);
+  if (!/^[a-z0-9-]{3,40}$/.test(slug) || !/^\d{10,14}$/.test(vence) || !/^[0-9a-f]{64}$/.test(t) || Number(vence) < Date.now()) return malo;
   const esperada = await firmar(env, 'enlace', slug, vence);
-  if (!esperada || !iguales(esperada, t)) return malo();
-  // Una sola vez: se anota el enlace usado.
-  const usado = await env.WA_DB.prepare('INSERT OR IGNORE INTO neg_enlace (firma, usado_at) VALUES (?1, ?2)').bind(t, Date.now()).run();
-  if (!(usado.meta && usado.meta.changes)) return malo();
-  if (!(await negocioDe(env, slug))) return malo();
-  const sv = String(Date.now() + SESION_MS);
-  const cookie = `neg=${slug}.${sv}.${await firmar(env, 'sesion', slug, sv)}; Path=/; Max-Age=${SESION_MS / 1000}; HttpOnly; Secure; SameSite=Lax`;
-  return new Response(null, { status: 302, headers: { location: '/negocio/', 'set-cookie': cookie, 'cache-control': 'no-store' } });
+  if (!esperada || !iguales(esperada, t)) return malo;
+  const n = await negocioDe(env, slug); if (!n) return malo;
+  const usado = await env.WA_DB.prepare('INSERT OR IGNORE INTO neg_enlace (firma, usado_at) VALUES (?1, ?2)').bind(t, Date.now()).run();   // una sola vez
+  if (!(usado.meta && usado.meta.changes)) return malo;
+  return J({ ok: true }, 200, { 'set-cookie': await cookieSesion(env, slug, n.sesion_ver) });
 }
 
 async function pedirEnlace(env, request, b) {
@@ -61,6 +72,8 @@ async function pedirEnlace(env, request, b) {
   const ultimo = await env.WA_DB.prepare('SELECT max(pedido_at) AS t FROM neg_acceso WHERE slug = ?1').bind(slug).first();
   if (ultimo && ultimo.t && Date.now() - ultimo.t < 60 * 1000) return respuesta;      // uno por minuto
   await env.WA_DB.prepare('INSERT INTO neg_acceso (slug, pedido_at) VALUES (?1, ?2)').bind(slug, Date.now()).run();
+  const viejo = Date.now() - 30 * 86400000;   // limpieza: lo de más de 30 días ya no sirve para nada
+  await env.WA_DB.batch([env.WA_DB.prepare('DELETE FROM neg_acceso WHERE pedido_at < ?1').bind(viejo), env.WA_DB.prepare('DELETE FROM neg_enlace WHERE usado_at < ?1').bind(viejo)]);
   const vence = String(Date.now() + ENLACE_MS);
   const url = new URL('/api/negocio', request.url);
   url.searchParams.set('vista', 'entrar'); url.searchParams.set('n', slug); url.searchParams.set('v', vence); url.searchParams.set('t', await firmar(env, 'enlace', slug, vence));
@@ -74,14 +87,19 @@ async function pedirEnlace(env, request, b) {
   return respuesta;
 }
 
+async function sesionNegocio(env, request) {
+  const s = await sesionValida(env, request.headers.get('cookie')); if (!s) return null;
+  const n = await negocioDe(env, s.slug);
+  return n && Number(n.sesion_ver) === s.ver ? n : null;
+}
+
 function inicioDeMes(ahora = Date.now()) { const d = new Date(ahora - 5 * 3600 * 1000); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) + 5 * 3600 * 1000; }
 
 export async function onRequestGet({ request, env }) {
   const db = env.WA_DB; await asegurarEsquema(db);
   const u = new URL(request.url);
-  if (u.searchParams.get('vista') === 'entrar') return entrar(env, u);
-  const slug = await sesionValida(env, request.headers.get('cookie')); if (!slug) return J({ error: 'entrar' }, 401);
-  const n = await negocioDe(env, slug); if (!n) return J({ error: 'entrar' }, 401);
+  if (u.searchParams.get('vista') === 'entrar') return abrirEnlace(u);
+  const n = await sesionNegocio(env, request); if (!n) return J({ error: 'entrar' }, 401);
 
   if (u.searchParams.get('vista') === 'conv') {
     const conv = await db.prepare('SELECT * FROM neg_conv WHERE id = ?1 AND negocio_id = ?2').bind(Number(u.searchParams.get('id')), n.id).first();
@@ -109,8 +127,8 @@ export async function onRequestPost({ request, env }) {
   const origen = request.headers.get('origin'); if (!origen || origen !== new URL(request.url).origin) return J({ error: 'origen' }, 403);
   let b = {}; try { b = await request.json(); } catch (e) {}
   if (b.accion === 'enlace') return pedirEnlace(env, request, b);
-  const slug = await sesionValida(env, request.headers.get('cookie')); if (!slug) return J({ error: 'entrar' }, 401);
-  const n = await negocioDe(env, slug); if (!n) return J({ error: 'entrar' }, 401);
+  if (b.accion === 'entrar') return entrar(env, b);
+  const n = await sesionNegocio(env, request); if (!n) return J({ error: 'entrar' }, 401);
   if (b.accion === 'salir') return J({ ok: true }, 200, { 'set-cookie': 'neg=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax' });
 
   const ahora = Date.now();
