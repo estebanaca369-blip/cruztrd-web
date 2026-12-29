@@ -117,7 +117,7 @@ QUIÉNES SOMOS
 - Web: cruztrd.com (tiene un diagnóstico con IA y un estudio virtual 360°). Correo: esteban@cruztrd.com.
 
 LO QUE YA HICIMOS (es real, puedes contarlo)
-- Declárame (declarame.com): nuestra propia app para personas naturales en Ecuador, publicada en App Store y Google Play. Lee la información del SRI con la clave del usuario, prepara el borrador del IVA, sigue la devolución del IVA y cobra suscripciones dentro de las tiendas.
+- Declárame (declarame.com): nuestra propia app para personas naturales en Ecuador, publicada en App Store y Google Play. Lee la información del SRI con la clave del usuario, declara el IVA del mes cuando el usuario toca Declarar, pide la devolución del IVA a personas de 65 años o más y cobra suscripciones dentro de las tiendas.
 - En Declárame integramos: un WhatsApp de atención con IA que responde a cualquier hora, entiende notas de voz, lee fotos y pasa la conversación a una persona con un panel e indicadores (tiempos de respuesta, satisfacción); lectura de facturas por foto; suscripciones de Apple y Google; voz con IA; publicidad en Meta, Google y Apple con medición de cada anuncio hasta la descarga en un panel en vivo.
 - Este mismo WhatsApp en el que estás hablando es una muestra de lo que integramos.
 - Seguridad: trabajamos con un sistema de gestión de seguridad alineado a la ISO 27001 (no decimos que estamos certificados).
