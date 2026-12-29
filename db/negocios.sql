@@ -75,3 +75,6 @@ CREATE INDEX IF NOT EXISTS idx_neg_pedido ON neg_pedido (negocio_id, creado_at D
 -- Panel de cada negocio: pedidos de enlace de entrada (uno por minuto) y enlaces ya usados (una sola vez).
 CREATE TABLE IF NOT EXISTS neg_acceso (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL, pedido_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS neg_enlace (firma TEXT PRIMARY KEY, usado_at INTEGER NOT NULL);
+
+-- Briefs del formulario cruztrd.com/whatsapp (los revisa el equipo antes de crear el negocio).
+CREATE TABLE IF NOT EXISTS neg_solicitud (id INTEGER PRIMARY KEY AUTOINCREMENT, negocio TEXT NOT NULL, nombre TEXT NOT NULL, correo TEXT NOT NULL, celular TEXT NOT NULL, instagram TEXT, vendes TEXT NOT NULL, pago TEXT, datos TEXT, estado TEXT NOT NULL DEFAULT 'nueva', creado_at INTEGER NOT NULL);

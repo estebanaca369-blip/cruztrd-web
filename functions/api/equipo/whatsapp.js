@@ -3,7 +3,7 @@
 // Protegida dos veces: Cloudflare Access delante (solo correos del equipo) y, además, aquí se verifica la firma
 // del token de Access (RS256, audiencia y vencimiento) y que el correo esté en EQUIPO_CORREOS.
 import { enviarTexto, taparClaves } from '../whatsapp.js';
-import { guardarNegocio, listaNegocios } from '../whatsapp-negocio.js';
+import { guardarNegocio, listaNegocios, asegurarEsquema } from '../whatsapp-negocio.js';
 
 const VENTANA_MS = 24 * 3600 * 1000;
 const ETAPAS = ['nuevo', 'calificado', 'cotizado', 'reunion', 'cliente', 'descartado'];
@@ -73,6 +73,7 @@ export async function onRequestGet({ request, env }) {
   const u = new URL(request.url); const db = env.WA_DB;
   const vista = u.searchParams.get('vista') || 'lista';
   if (vista === 'negocios') return J({ negocios: await listaNegocios(env) });   // Línea IA: números alquilados
+  if (vista === 'solicitudes') { await asegurarEsquema(db); const { results } = await db.prepare('SELECT * FROM neg_solicitud ORDER BY id DESC LIMIT 200').all(); return J({ solicitudes: results }); }
   if (vista === 'numeros') { try { return J({ numeros: ((await graph(env, '/' + (env.WA_WABA_ID || WABA_CRUZTRD) + '/phone_numbers?fields=id,display_phone_number,verified_name,name_status,status')).data || []).map((x) => ({ ...x, es_cruztrd: x.id === String(env.WA_PHONE_NUMBER_ID) })) }); } catch (e) { return J({ error: 'No se pudieron leer los números en Meta: ' + e.message }, 422); } }
   if (vista === 'numero') { try { return J(await estadoNumero(env)); } catch (e) { return J({ error: 'No se pudo leer el número en Meta: ' + e.message }, 422); } }
   if (vista === 'conv') {
