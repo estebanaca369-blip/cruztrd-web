@@ -34,7 +34,7 @@ export async function asegurarEsquema(db) {
     db.prepare(`CREATE TABLE IF NOT EXISTS neg_enlace (firma TEXT PRIMARY KEY, usado_at INTEGER NOT NULL)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS neg_reposo (phone_number_id TEXT PRIMARY KEY, telefono TEXT, nombre TEXT NOT NULL, cancelado_at INTEGER NOT NULL, libre_at INTEGER NOT NULL)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS neg_reposo_aviso (phone_number_id TEXT NOT NULL, quien TEXT NOT NULL, avisado_at INTEGER NOT NULL, PRIMARY KEY (phone_number_id, quien))`),
-    db.prepare(`CREATE TABLE IF NOT EXISTS neg_armado (negocio_id INTEGER PRIMARY KEY REFERENCES negocio(id), chat TEXT NOT NULL DEFAULT '[]', propuesta TEXT, base TEXT, ver INTEGER NOT NULL DEFAULT 1, mes INTEGER NOT NULL DEFAULT 0, usos INTEGER NOT NULL DEFAULT 0)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS neg_armado (negocio_id INTEGER PRIMARY KEY, chat TEXT NOT NULL DEFAULT '[]', propuesta TEXT, base TEXT, ver INTEGER NOT NULL DEFAULT 1, mes INTEGER NOT NULL DEFAULT 0, usos INTEGER NOT NULL DEFAULT 0)`),
   ]);
   // Bases creadas antes de los módulos (29/12/2026): falta la columna. Si dos instancias la agregan a la vez, gana una.
   const tiene = async () => (await db.prepare('PRAGMA table_info(negocio)').all()).results.some((c) => c.name === 'modulos');
@@ -272,19 +272,21 @@ export function montos(texto) {
   }
   return out.filter((x) => Number.isFinite(x));
 }
+// Lo que el negocio escribió en su ficha, también en los nombres y detalles del catálogo («porción a $2», «70% cacao»).
+const textosFicha = (n) => [n.conocimiento, n.brief, n.pago, ...leerCatalogo(n.catalogo).map((p) => p.nombre + ' ' + p.detalle)];
 export function montosPermitidos(negocio, calculados) {
   const ok = new Set(leerCatalogo(negocio.catalogo).map((p) => Math.round(p.precio * 100)));
-  for (const t of [negocio.conocimiento, negocio.brief, negocio.pago]) for (const v of montos(t)) ok.add(v);
+  for (const t of textosFicha(negocio)) for (const v of montos(t)) ok.add(v);
   for (const c of calculados) { ok.add(c.total_cent); for (const l of c.lineas) { ok.add(l.subtotal_cent); ok.add(Math.round(l.precio * 100)); } }
   return ok;
 }
 // Porcentajes y palabras de promoción: solo si la ficha del negocio las tiene («2x1», «envío gratis», «10%»…).
 export function porcentajes(texto) { return [...String(texto || '').matchAll(/(\d{1,3}(?:[.,]\d{1,2})?)\s?(?:%|por\s?ciento)/gi)].map((m) => Number(m[1].replace(',', '.'))); }
-const PROMO = [/\bgratis\b/i, /\bsin\s+costo\b/i, /\bdescuentos?\b/i, /\b\d\s?x\s?\d\b/i, /\bregalo\b/i, /\bcortes[ií]a\b/i];
+export const PROMO = [/\bgratis\b/i, /\bsin\s+costo\b/i, /\bdescuentos?\b/i, /\b\d\s?x\s?\d\b/i, /\bregalo\b/i, /\bcortes[ií]a\b/i];
 export function textoSeguro(texto, negocio, calculados) {
   const ok = montosPermitidos(negocio, calculados);
   const raros = montos(texto).filter((v) => !ok.has(v)).map((v) => '$' + (v / 100).toFixed(2));
-  const ficha = [negocio.conocimiento, negocio.brief, negocio.pago].join('\n');
+  const ficha = textosFicha(negocio).join('\n');
   const pctFicha = new Set(porcentajes(ficha));
   for (const v of porcentajes(texto)) if (!pctFicha.has(v)) raros.push(v + '%');
   for (const re of PROMO) { const m = re.exec(String(texto || '')); if (m && !re.test(ficha)) raros.push('«' + m[0] + '»'); }
@@ -465,17 +467,19 @@ export async function guardarNegocio(env, b, numeroCruztrd) {
   const previo = await db.prepare('SELECT phone_number_id FROM negocio n WHERE slug = ?1 AND phone_number_id IS NOT NULL AND EXISTS (SELECT 1 FROM neg_conv WHERE negocio_id = n.id)').bind(n.slug).first();
   if (previo && previo.phone_number_id !== n.phone_number_id) return { error: 'este negocio ya atiende clientes con su número: no se le puede quitar ni cambiar sin cancelarlo' };
   if (rep) return { error: 'ese número está en reposo y se puede asignar desde el ' + fechaEC(rep.libre_at) };
+  // El dueño también cambia su ficha (armar-crm.js): lo que no viene en la petición se conserva.
   // sesion_ver empieza en el minuto del alta y no en 1: si se reutiliza el identificador de un negocio cancelado, las
   // cookies del anterior (valen 30 días) no abren el panel del nuevo.
   try {
     await db.prepare(`INSERT INTO negocio (slug, phone_number_id, telefono, nombre, logo_url, color, correo, brief, conocimiento, campos, catalogo, pago, estado, tope_ia_mes, creado_at, sesion_ver)
       VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?17)
       ON CONFLICT(slug) DO UPDATE SET phone_number_id = excluded.phone_number_id, telefono = excluded.telefono, nombre = excluded.nombre, logo_url = excluded.logo_url,
-        color = excluded.color, correo = excluded.correo, brief = excluded.brief, conocimiento = excluded.conocimiento, campos = excluded.campos, catalogo = excluded.catalogo,
-        pago = excluded.pago, estado = excluded.estado, tope_ia_mes = excluded.tope_ia_mes,
+        color = excluded.color, correo = excluded.correo, brief = excluded.brief, 
+        conocimiento = CASE WHEN ?18 = 1 THEN excluded.conocimiento ELSE negocio.conocimiento END, campos = CASE WHEN ?19 = 1 THEN excluded.campos ELSE negocio.campos END,
+        catalogo = CASE WHEN ?20 = 1 THEN excluded.catalogo ELSE negocio.catalogo END, pago = CASE WHEN ?21 = 1 THEN excluded.pago ELSE negocio.pago END, estado = excluded.estado, tope_ia_mes = excluded.tope_ia_mes,
         sesion_ver = negocio.sesion_ver + CASE WHEN excluded.correo <> negocio.correo OR ?16 = 1 THEN 1 ELSE 0 END,
         cancelado_at = NULL`)
-      .bind(n.slug, n.phone_number_id, n.telefono, n.nombre, n.logo_url, n.color, n.correo, n.brief, n.conocimiento, n.campos, n.catalogo, n.pago, n.estado, n.tope_ia_mes, ahora, b && b.cerrar_sesiones ? 1 : 0, Math.floor(ahora / 60000)).run(); // cambiar el correo o pedirlo cierra las sesiones abiertas
+      .bind(n.slug, n.phone_number_id, n.telefono, n.nombre, n.logo_url, n.color, n.correo, n.brief, n.conocimiento, n.campos, n.catalogo, n.pago, n.estado, n.tope_ia_mes, ahora, b && b.cerrar_sesiones ? 1 : 0, Math.floor(ahora / 60000), ...['conocimiento', 'campos', 'catalogo', 'pago'].map((k) => (b[k] === undefined ? 0 : 1))).run(); // cambiar el correo o pedirlo cierra las sesiones abiertas
   } catch (e) {
     if (/UNIQUE/i.test(String(e.message)) && /phone_number_id/i.test(String(e.message))) return { error: 'ese número ya está asignado a otro negocio' };
     throw e;

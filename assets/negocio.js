@@ -159,7 +159,7 @@
     v.replaceChildren(el('h2', { text: p ? 'Así quedaría' : 'Así está ahora' }));
     if (p) {
       const si = el('button', { class: 'boton', type: 'button', text: 'Activar', onclick: () => cambiarArmado({ accion: 'activar', ver: armado.ver }) });
-      const no = el('button', { class: 'boton sec', type: 'button', text: 'Descartar', onclick: () => cambiarArmado({ accion: 'descartar' }) });
+      const no = el('button', { class: 'boton sec', type: 'button', text: 'Descartar', onclick: () => cambiarArmado({ accion: 'descartar', ver: armado.ver }) });
       si.disabled = no.disabled = ocupado;
       v.append(el('div', { class: 'activar' }, el('p', { text: 'Revisa los precios y los datos antes de activar: es lo que la IA les dirá a tus clientes.' }), si, no));
     }
@@ -182,11 +182,13 @@
       v.append(parte('Catálogo', el('table', {}, el('thead', {}, el('tr', {}, el('th', { text: 'Producto o servicio' }), el('th', { text: 'Precio' }))), cuerpo)));
     } else v.append(parte('Catálogo', nada('Sin productos: la IA no dará precios.')));
 
-    const texto = (k, vacio) => el('div', {}, n[k] ? el('p', { class: 'texto', text: n[k] }) : nada(vacio), p && k in p ? marca('Cambia') : null);
+    const texto = (k, vacio) => el('div', {}, n[k] ? el('p', { class: 'texto', text: n[k] }) : nada(vacio), p && k in p ? marca(a[k] ? 'Cambia' : 'Nuevo') : null,
+      p && k in p && a[k] ? el('details', {}, el('summary', { text: 'Ver cómo está ahora' }), el('p', { class: 'texto', text: a[k] })) : null);
     v.append(parte('Lo que la IA sabe de tu negocio', texto('conocimiento', 'Todavía nada: cuéntale horarios, dirección y envíos.')));
     v.append(parte('Cómo te pagan', texto('pago', 'Sin definir: la IA dirá que una persona lo confirma.')));
     v.append(parte('Pedidos', el('div', {}, el('span', { text: n.pedidos ? 'Encendido: la IA toma pedidos y tú los sigues por estado.' : 'Apagado: la IA atiende y te pasa a quien quiera comprar.' }), p && 'pedidos' in p ? marca('Cambia') : null)));
-    if (fuera.length || (p && p.pedidos === false)) v.append(el('p', { class: 'sub', text: 'Lo que ya guardaste no se borra: solo deja de mostrarse.' }));
+    if (fuera.length) v.append(el('p', { class: 'sub', text: 'Lo que ya guardaste en los datos que quitas no se borra, pero deja de verse aquí y en el Excel.' }));
+    if (p && p.pedidos === false) v.append(el('p', { class: 'sub', text: 'Los pedidos que ya tienes no se borran: siguen en el Excel.' }));
   }
 
   function trabajando(si) { ocupado = si; $('enviarArmar').disabled = si; $('vistaArmar').querySelectorAll('button').forEach((b) => { b.disabled = si; }); }
@@ -197,7 +199,7 @@
     try { await api('POST', cuerpo); } catch (e) { fallo = e.message; }
     trabajando(false);
     if (fallo === 'entrar') return;
-    try { await cargarArmado(); if (cuerpo.accion === 'activar' && !fallo) await cargar(); } catch (e) { fallo = fallo || e.message; }
+    try { await cargarArmado(); if (cuerpo.accion === 'activar' && !fallo) { const r = document.querySelector('#detalle textarea'); await cargar(!(r && r.value.trim())); } } catch (e) { fallo = fallo || e.message; }
     if (fallo !== 'entrar') avisoArmar(fallo);
     return !fallo;
   }

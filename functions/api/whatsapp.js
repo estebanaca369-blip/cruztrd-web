@@ -66,7 +66,7 @@ export function taparClaves(texto) {
   if (!texto) return texto;
   let t = String(texto);
   t = t.replace(/\b\d(?:[ -]?\d){12,18}\b/g, '[número tapado]');
-  t = t.replace(/((?:mi\s+)?(?:clave|contraseña|password|pass|pin|token|api[\s_-]?key)\s*(?:es|:|=)?\s*)(\S+)/gi, (_, a) => a + '[clave tapada]');
+  t = t.replace(/(?<![\p{L}\p{N}])((?:mi\s+)?(?:clave|contraseña|password|pass|pin|token|api[\s_-]?key)(?!\p{L})\s*(?:es(?!\p{L})|:|=)?\s*)(\S+)/giu, (_, a) => a + '[clave tapada]');
   t = t.replace(/\b(sk|pk|rk|xox[bp]|ghp|EAA)[A-Za-z0-9_\-]{16,}\b/g, '[clave tapada]');
   return t;
 }

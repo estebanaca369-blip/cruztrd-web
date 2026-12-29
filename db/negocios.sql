@@ -91,7 +91,7 @@ CREATE TABLE IF NOT EXISTS neg_reposo_aviso (phone_number_id TEXT NOT NULL, quie
 
 -- El chat «Arma tu CRM» del panel: la conversación con la IA y lo que propuso, que no vale hasta que el dueño lo activa.
 CREATE TABLE IF NOT EXISTS neg_armado (
-  negocio_id INTEGER PRIMARY KEY REFERENCES negocio(id),
+  negocio_id INTEGER PRIMARY KEY,
   chat       TEXT NOT NULL DEFAULT '[]',   -- JSON [{de: yo|ia, texto}], los últimos 20
   propuesta  TEXT,                         -- JSON con solo lo que cambia
   base       TEXT,                         -- cómo estaba la ficha al proponer: si cambió por otro lado, no se activa

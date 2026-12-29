@@ -153,7 +153,7 @@ export async function onRequestPost({ request, env }) {
 
   if (b.accion === 'armar') return R(await armar(env, n, b.texto));
   if (b.accion === 'activar') return R(await activar(env, n, b.ver));
-  if (b.accion === 'descartar') return R(await descartar(env, n));
+  if (b.accion === 'descartar') return R(await descartar(env, n, b.ver));
 
   const ahora = Date.now();
   if (b.accion === 'pedido') {

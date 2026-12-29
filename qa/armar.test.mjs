@@ -2,8 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { asegurarEsquema, sistemaNegocio, decidirNegocio, cancelarNegocio, guardarNegocio } from '../functions/api/whatsapp-negocio.js';
-import { armar, activar, descartar, verArmado, aplicar, inventados, numeros, TOPE_ARMADO_MES } from '../functions/api/armar-crm.js';
+import { asegurarEsquema, sistemaNegocio, decidirNegocio, cancelarNegocio, guardarNegocio, textoSeguro } from '../functions/api/whatsapp-negocio.js';
+import { taparClaves } from '../functions/api/whatsapp.js';
+import { armar, activar, descartar, verArmado, aplicar, inventados, precios, TOPE_ARMADO_MES } from '../functions/api/armar-crm.js';
 import * as panel from '../functions/api/negocio.js';
 
 function d1(s = new DatabaseSync(':memory:')) {
@@ -42,9 +43,7 @@ test('la IA no inventa: precios, montos, porcentajes y cuentas salen del dueño 
   const v = await verArmado(env, negocio(env));
   assert.deepEqual(v.propuesta.catalogo.map((p) => p.nombre), ['Cupcake']);
   assert.ok(!('conocimiento' in v.propuesta) && !('pago' in v.propuesta));
-  assert.match(v.chat[1].texto, /falta el precio de: Torta, Vela[^]*\$5\.00[^]*2201234567/);
-  assert.deepEqual(inventados('10% y cuenta 22 0123-4567, envío $1.200', 'el 10 por ciento, 2201234567, 1.200'), []);
-  assert.ok(numeros('1.200').has(120000) && numeros('18,50').has(1850));
+  assert.match(v.chat[1].texto, /falta el precio de: Torta, Vela[^]*aparecía 5 [^]*2201234567/);
   // Lo que ya estaba en la ficha se conserva aunque el dueño no lo repita.
   const env2 = await preparar({ conocimiento: 'Envío $3', catalogo: [{ codigo: 'T', nombre: 'Torta', precio: 20 }] });
   await armar(env2, negocio(env2), 'abro a las 9', ia({ mensaje: 'Va.', conocimiento: 'Envío $3. Abre a las 9.', catalogo_poner: [{ codigo: 'T', nombre: 'Torta', precio: 25 }] }));
@@ -104,8 +103,8 @@ test('fallas y límites: nada se guarda si la IA falla, se corta o no usa la her
   assert.equal((await armar(env, n, 'a', async () => { llamadas++; })).estado, 429); assert.equal(llamadas, 0);
   env.WA_DB.crudo.exec('UPDATE neg_armado SET mes = 1');
   assert.equal((await armar(env, n, PIDE, ia(TORTAS))).ok, true, 'el mes siguiente vuelve a empezar');
-  await descartar(env, n); const v = await verArmado(env, n);
-  assert.deepEqual([v.chat, v.propuesta, v.quedan], [[], null, TOPE_ARMADO_MES - 1], 'descartar no devuelve cupo');
+  await descartar(env, n, (await verArmado(env, n)).ver); const v = await verArmado(env, n);
+  assert.deepEqual([v.chat.length, v.propuesta, v.quedan], [3, null, TOPE_ARMADO_MES - 1], 'descartar conserva la conversación y no devuelve cupo');
 });
 
 test('la conversación se recorta y siempre empieza con el dueño; las claves se tapan', async () => {
@@ -150,4 +149,50 @@ test('panel: el chat pide sesión, cada negocio ve el suyo y la petición a la I
   const v = await pedir('dulce'); assert.equal((await pedir('otro', { accion: 'activar', ver: v.ver })).status, 409);
   assert.equal((await pedir('dulce', { accion: 'activar', ver: v.ver })).status, 200);
   assert.equal(negocio(env).campos.includes('sabor'), true);
+});
+
+test('números: se reconoce lo que el dueño escribió de otra forma y se detecta lo inventado', () => {
+  const pasa = [['Envío $1.200, 10%, cuenta 22 0123-4567', '1.200, el 10 por ciento, 2201234567'], ['Abre de 9:00 a 18:30', 'de 9 a 6 y media'], ['Tel. +593 98 765 4321', '0987654321'],
+    ['2 sabores', 'tengo dos sabores'], ['Cuesta $35', 'treinta y cinco dólares'], ['cuenta 2201234567 cédula 0102030405', 'cuenta 2201234567 0102030405'], ['8-12 y 14-18', '8-12 14-18'], ['envío gratis', 'el envío es gratis'], ['$18.50', '18,5']];
+  for (const [t, f] of pasa) assert.deepEqual(inventados(t, f), [], t);
+  const nada = 'vendo tortas a 18 y abro a las 9';
+  for (const t of ['cuesta 25', '15$', '€15', 'quince dólares', 'diez por ciento', '50 centavos', '2201.234.567', '2201/2345/67', '2201–2345–67', 'cuenta 4321', '2x1', 'envío gratis', 'abre 10:00', '$18.90']) assert.notDeepEqual(inventados(t, nada), [], t);
+  assert.ok(inventados('$50', 'a 18,50').length, 'los centavos no son otro número');
+  assert.deepEqual([...precios('abro de 9:00 a 18:00, 10% en efectivo, torta 20')], [2000]);
+});
+
+test('sin precio no entra en $0; los nombres tampoco traen números inventados', () => {
+  const vig = { campos: [], catalogo: [], conocimiento: '', pago: '', pedidos: true };
+  const r = aplicar(vig, { campos: [{ nombre: 'Abono de $50' }], catalogo_poner: [{ nombre: 'Torta', precio: 0 }, { nombre: 'Pan (antes $40)', precio: 18 }] }, 'tortas, pan a 18. Abro de 9:00 a 18:00');
+  assert.deepEqual([r.config.catalogo, r.config.campos], [[], []]); assert.match(r.notas.join(), /precio de: Torta/); assert.deepEqual(r.raros, ['50', '40']);
+});
+
+test('si la IA pone un número de más, se le devuelve una vez y se guarda la corrección', async () => {
+  const env = await preparar(), n = negocio(env), pasos = [{ mensaje: 'a', conocimiento: 'Abre de 9 a 18.' }, { mensaje: 'b', conocimiento: 'Abre de 9 a 6.' }]; let msgs;
+  await armar(env, n, 'abro de 9 a 6', async (e, s, m) => { msgs = m; return { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'a', name: 'proponer', input: pasos.shift() }] }; });
+  assert.match(msgs[2].content[0].content, /18/);
+  const v = await verArmado(env, n); assert.equal(v.propuesta.conocimiento, 'Abre de 9 a 6.'); assert.deepEqual(v.chat.map((m) => m.texto), ['abro de 9 a 6', 'b']);
+});
+
+test('campos con nombres parecidos no se pisan', () => {
+  const vig = { campos: [{ clave: 'talla', nombre: 'Talla de camisa' }], catalogo: [], conocimiento: '', pago: '', pedidos: true };
+  const r = aplicar(vig, { campos: [{ nombre: 'Talla' }, { clave: 'talla', nombre: 'Talla de camisa' }, { nombre: 'Mensaje para la tarjeta' }, { nombre: 'Dirección de entrega del pedido en Quito' }, { nombre: 'Dirección de entrega del pedido en Cuenca' }] }, '');
+  assert.deepEqual(r.config.campos.map((c) => c.clave), ['talla_2', 'talla', 'mensaje_para_la_tarjeta', 'direccion_de_entrega_del_p', 'direccion_de_entrega_del_p_2']);
+});
+
+test('claveles, pinturas y pinchos no son claves; una clave sí se tapa; el RUC se conserva', async () => {
+  const t = 'claveles a $2, pinturas a $5, pinceles, spinning, pinchos y pasteles';
+  assert.equal(taparClaves(t), t);
+  for (const x of ['mi clave es abc123', 'PIN: 4455', 'la contraseña abc', 'token=xyz', 'clave1234']) assert.match(taparClaves(x), /\[clave tapada\]$/, x);
+  const env = await preparar(), n = negocio(env);
+  await armar(env, n, 'Cuenta 2201234567, RUC 1790012345001. Tarjeta 4111 1111 1111 1111', ia({ mensaje: 'ok', pago: 'Cuenta 2201234567, RUC 1790012345001' }));
+  const v = await verArmado(env, n); assert.equal(v.propuesta.pago, 'Cuenta 2201234567, RUC 1790012345001'); assert.ok(!v.chat[0].texto.includes('4111')); assert.match(v.chat[1].texto, /Tapé un número/);
+});
+
+test('la IA de WhatsApp puede repetir lo que dicen los nombres y detalles del catálogo; el equipo no borra lo que no manda', async () => {
+  const n = { catalogo: JSON.stringify([{ codigo: 'B', nombre: 'Barra 70% cacao', precio: 3, detalle: 'Porción a $2' }]) };
+  assert.equal(textoSeguro('La barra 70% cuesta $3 y la porción $2', n, []).ok, true); assert.equal(textoSeguro('A $1', n, []).ok, false);
+  const env = await preparar({ catalogo: [{ codigo: 'A', nombre: 'a', precio: 1 }], pago: 'Efectivo' });
+  await guardarNegocio(env, { slug: 'dulce', nombre: 'Dulce Hogar', correo: 'd@e.com', phone_number_id: '222', estado: 'activo', pago: null }, '111');
+  assert.deepEqual([JSON.parse(negocio(env).catalogo).length, negocio(env).pago, negocio(env).estado], [1, null, 'activo']);
 });
