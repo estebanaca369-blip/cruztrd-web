@@ -65,7 +65,7 @@
     }catch(e){}
     go.disabled=false; go.textContent=antes;
     if(out&&String(out.status||'')==='error') out=null;
-    if(!out){ avisar('No pudimos conectar con el diagnóstico. Inténtalo de nuevo en un momento o <a href="https://wa.me/593988011913?text='+encodeURIComponent('Hola CruzTRD, mi idea es: '+t)+'" target="_blank" rel="noopener">envíanos tu idea por WhatsApp</a>.'); return; }
+    if(!out){ avisar('No pudimos conectar con el diagnóstico. Inténtalo de nuevo en un momento o <a href="https://wa.me/593963221318?text='+encodeURIComponent('Hola CruzTRD, mi idea es: '+t)+'" target="_blank" rel="noopener">envíanos tu idea por WhatsApp</a>.'); return; }
     var caps=(out.caps||[]).filter(function(c){return c&&NOM[c.k];});
     if(String(out.status||'').toLowerCase().indexOf('incompl')>=0||!caps.length){
       var qs=(out.questions||[]).slice(0,3).map(function(q){return '<li>'+esc(q)+'</li>';}).join('');
@@ -78,7 +78,7 @@
     document.getElementById('planTipo').textContent=window.__cruzDiag.appType;
     document.getElementById('planRes').textContent=window.__cruzDiag.summary;
     document.getElementById('planCapas').innerHTML=caps.map(function(c){ var n=('0'+(ORDEN.indexOf(c.k)+1)).slice(-2); return '<li><span class="n">'+n+'</span><b>'+NOM[c.k]+'</b><span class="por">'+esc(c.why||'')+'</span></li>'; }).join('');
-    document.getElementById('planWa').href='https://wa.me/593988011913?text='+encodeURIComponent('Hola CruzTRD, hice el diagnóstico en la web. Mi idea: '+t);
+    document.getElementById('planWa').href='https://wa.me/593963221318?text='+encodeURIComponent('Hola CruzTRD, hice el diagnóstico en la web. Mi idea: '+t);
     plan.hidden=false;
     try{ plan.scrollIntoView({behavior:'smooth',block:'start'}); plan.focus({preventScroll:true}); }catch(e){}
   });
