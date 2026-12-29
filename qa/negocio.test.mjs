@@ -18,7 +18,7 @@ function d1() {
     };
     return o;
   };
-  return { prepare: prep, batch: async (ps) => { for (const p of ps) await p.run(); }, crudo: s };
+  return { prepare: prep, batch: async (ps) => { s.exec('BEGIN'); try { for (const p of ps) await p.run(); s.exec('COMMIT'); } catch (e) { s.exec('ROLLBACK'); throw e; } }, crudo: s };
 }
 
 const CAT = JSON.stringify([
@@ -119,7 +119,7 @@ async function preparar() {
   const db = d1();
   await asegurarEsquema(db);
   await db.prepare("INSERT INTO negocio (slug, phone_number_id, nombre, correo, catalogo, campos, pago, creado_at) VALUES ('dulce', '222', 'Dulce Hogar', 'duena@ejemplo.com', ?1, '[{\"clave\":\"ciudad\",\"nombre\":\"Ciudad\"}]', 'Transferencia al Banco X', 1)").bind(CAT).run();
-  return { WA_DB: db, WA_TOKEN: 't', WA_PHONE_NUMBER_ID: '111', ANTHROPIC_API_KEY: 'k', RESEND_API_KEY: 'r' };
+  return { WA_DB: db, WA_TOKEN: 't', WA_PHONE_NUMBER_ID: '111', ANTHROPIC_API_KEY: 'k', RESEND_API_KEY: 'r', WA_APP_SECRET: 's' };
 }
 const msg = (o) => ({ phoneNumberId: '222', waId: '593911111111', nombre: 'Luis', waMessageId: 'wamid.in' + Math.random(), tipo: 'texto', texto: 'hola', cuando: Date.now(), ...o });
 
@@ -186,8 +186,7 @@ test('alta de negocio: valida, no deja usar el número de CruzTRD ni repetir nú
   assert.match((await guardarNegocio(env, { slug: 'nuevo', nombre: 'N', correo: 'n@e.com', phone_number_id: '222' }, '111')).error, /asignado/);
   const ok = await guardarNegocio(env, { slug: 'nuevo', nombre: 'N', correo: 'n@e.com', phone_number_id: '444', catalogo: [{ codigo: 'A', nombre: 'a', precio: 1 }] }, '111');
   assert.equal(ok.ok, true); assert.equal(JSON.parse(ok.negocio.catalogo).length, 1);
-  const c = await guardarNegocio(env, { slug: 'nuevo', nombre: 'N', correo: 'n@e.com', phone_number_id: '444', estado: 'cancelado' }, '111');
-  assert.ok(c.negocio.cancelado_at);
+  assert.match((await guardarNegocio(env, { slug: 'nuevo', nombre: 'N', correo: 'n@e.com', phone_number_id: '444', estado: 'cancelado' }, '111')).error, /Cancelar/);
   const l = await listaNegocios(env); assert.equal(l.length, 2);
 });
 
@@ -293,4 +292,119 @@ test('panel: cada negocio ve y cambia solo lo suyo; responde desde su número', 
   assert.equal((await env.WA_DB.prepare('SELECT estado FROM neg_conv WHERE id = ?1').bind(lista.contactos[0].id).first()).estado, 'humano');
   await panel.onRequestPost({ request: req('/api/negocio', { metodo: 'POST', cookie: ck, cuerpo: { accion: 'devolver_ia', id: lista.contactos[0].id } }), env });
   assert.equal((await env.WA_DB.prepare('SELECT estado FROM neg_conv WHERE id = ?1').bind(lista.contactos[0].id).first()).estado, 'ia');
+});
+
+// ── Cancelación: borrado, reposo de 15 días y reciclaje ─────────────────────────────────────────
+import { cancelarNegocio, numerosEnReposo, REPOSO_MS } from '../functions/api/whatsapp-negocio.js';
+const DIA = 86400000;
+const responde = (texto = 'hola') => ({ content: [{ type: 'tool_use', id: 'b', name: 'responder', input: { texto, etapa: 'nuevo' } }] });
+const pide = () => ({ content: [{ type: 'tool_use', id: 'a', name: 'registrar_pedido', input: { items: [{ codigo: 'CUP', cantidad: 6 }], nota: 'Av. Amazonas 123' } }] });
+const volcado = (db) => JSON.stringify(db.crudo.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all().map(({ name }) => [name, db.crudo.prepare('SELECT * FROM ' + name).all()]));
+const cuantos = (db, tabla) => db.crudo.prepare('SELECT count(*) AS n FROM ' + tabla).get().n;
+
+test('cancelar: ese mismo momento se borra todo lo del negocio y nada de los demás', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2027, 0, 5, 15) });
+  const env = await preparar();
+  await guardarNegocio(env, { slug: 'otro', nombre: 'Otro', correo: 'o@e.com', phone_number_id: '333', catalogo: CAT }, '111');
+  const red = simularRed([pide(), responde(), pide(), responde()]);
+  try {
+    await procesar(env, msg()); await procesar(env, msg({ phoneNumberId: '333', waId: '593922222222', nombre: 'Ana' }));
+    await panel.onRequestPost({ request: req('/api/negocio', { metodo: 'POST', cuerpo: { accion: 'enlace', n: 'dulce' } }), env });
+  } finally { red.restaurar(); }
+  const r = await cancelarNegocio(env, 'dulce');
+  assert.equal(r.libre_at, Date.now() + 15 * DIA);
+  const queda = volcado(env.WA_DB);
+  for (const dato of ['duena@ejemplo.com', '593911111111', 'Luis', 'Banco X', '"dulce"']) assert.ok(!queda.includes(dato), 'quedó ' + dato);
+  assert.deepEqual((await numerosEnReposo(env)).map((x) => [x.phone_number_id, x.nombre]), [['222', 'Dulce Hogar']]);
+  for (const x of ['negocio', 'neg_conv', 'neg_pedido']) assert.equal(cuantos(env.WA_DB, x), 1, x);
+  assert.equal(cuantos(env.WA_DB, 'neg_msg'), 2);
+  assert.equal(await cancelarNegocio(env, 'dulce'), null);
+});
+
+test('reposo: avisa una vez al día por persona, sin IA y sin guardar quién escribió ni qué', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2027, 0, 5, 15) });
+  const env = await preparar(); await cancelarNegocio(env, 'dulce');
+  const red = simularRed([]);
+  try {
+    await procesar(env, msg({ texto: 'mi secreto' })); await procesar(env, msg());
+    assert.equal(red.enviados.length, 1);
+    assert.equal(red.enviados[0].b.text.body, 'Este número ya no atiende a Dulce Hogar.');
+    assert.ok(red.enviados[0].url.includes('/222/messages')); assert.equal(red.enviados[0].b.to, '593911111111');
+    await procesar(env, msg({ waId: '593922222222' })); assert.equal(red.enviados.length, 2);
+    t.mock.timers.setTime(Date.now() + DIA); await procesar(env, msg()); assert.equal(red.enviados.length, 3);
+  } finally { red.restaurar(); }
+  const queda = volcado(env.WA_DB);
+  for (const dato of ['593911111111', 'mi secreto', 'Luis']) assert.ok(!queda.includes(dato), 'quedó ' + dato);
+  assert.equal(red.correos.length, 0);
+});
+
+test('reposo: si Meta no acepta el aviso, la persona lo recibe cuando vuelve a escribir', async () => {
+  const env = await preparar(); await cancelarNegocio(env, 'dulce');
+  const original = globalThis.fetch; globalThis.fetch = async () => new Response('{}', { status: 500 });
+  try { await assert.rejects(procesar(env, msg())); } finally { globalThis.fetch = original; }
+  const red = simularRed([]); try { await procesar(env, msg()); } finally { red.restaurar(); }
+  assert.equal(red.enviados.length, 1);
+});
+
+test('reciclaje: antes de los 15 días no se asigna; después sí, y no queda nada del anterior', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2027, 0, 5, 15) });
+  const env = await preparar(); await cancelarNegocio(env, 'dulce');
+  const nuevo = { slug: 'dulce', nombre: 'Pizza Sur', correo: 'p@e.com', phone_number_id: '222' };
+  let red = simularRed([]); try { await procesar(env, msg()); } finally { red.restaurar(); }
+  t.mock.timers.setTime(Date.now() + REPOSO_MS - 1);
+  assert.match((await guardarNegocio(env, nuevo, '111')).error, /en reposo.*20 de enero/);
+  t.mock.timers.setTime(Date.now() + 1);
+  red = simularRed([responde('hola, somos Pizza Sur')]);
+  try {
+    await procesar(env, msg()); assert.equal(red.enviados.length, 0, 'libre y sin asignar: no contesta');
+    assert.ok(!volcado(env.WA_DB).includes('Dulce')); assert.equal(cuantos(env.WA_DB, 'neg_reposo_aviso'), 0);
+    // La cookie del dueño anterior no abre el panel de quien reutiliza el identificador.
+    const vieja = await sesion(env, 'dulce');
+    assert.equal((await guardarNegocio(env, nuevo, '111')).ok, true);
+    assert.equal((await panel.onRequestGet({ request: req('/api/negocio', { cookie: vieja }), env })).status, 401);
+    await procesar(env, msg()); assert.match(red.enviados[0].b.text.body, /Pizza Sur/);
+  } finally { red.restaurar(); }
+});
+
+test('cancelar mientras la IA responde: no habla por el negocio ni deja un pedido suelto', async () => {
+  for (const pasos of [[responde('soy Dulce Hogar')], [pide(), responde('soy Dulce Hogar')]]) {
+    const env = await preparar(); const red = simularRed([...pasos]);
+    const simulada = globalThis.fetch; let cancelado = false;
+    globalThis.fetch = async (u, op) => { if (String(u).includes('anthropic') && !cancelado) { cancelado = true; await cancelarNegocio(env, 'dulce'); } return simulada(u, op); };
+    try { await procesar(env, msg()); } finally { red.restaurar(); }
+    assert.deepEqual(red.enviados.map((e) => e.b.text.body), ['Este número ya no atiende a Dulce Hogar.']);
+    assert.equal(cuantos(env.WA_DB, 'neg_pedido'), 0); assert.equal(red.correos.length, 0);
+  }
+});
+
+test('cancelar un negocio sin número: se borra y no hay reposo', async () => {
+  const env = await preparar(); await env.WA_DB.prepare('UPDATE negocio SET phone_number_id = NULL').run();
+  assert.equal((await cancelarNegocio(env, 'dulce')).libre_at, null);
+  assert.equal((await numerosEnReposo(env)).length, 0); assert.equal(cuantos(env.WA_DB, 'negocio'), 0);
+});
+
+import * as equipo from '../functions/api/equipo/whatsapp.js';
+test('equipo: cancelar pide sesión de Access y el nombre exacto; la lista muestra el reposo', async () => {
+  const env = { ...(await preparar()), ACCESS_TEAM: 'cruztrd', ACCESS_AUD: 'aud1', EQUIPO_CORREOS: 'esteban@cruztrd.com' };
+  await env.WA_DB.prepare('CREATE TABLE wa_evento (id INTEGER PRIMARY KEY, conv_id INTEGER, tipo TEXT, detalle TEXT, creado_at INTEGER)').run();
+  const par = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+  const jwk = { ...(await crypto.subtle.exportKey('jwk', par.publicKey)), kid: 'k1' };
+  const b64u = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const d = b64u({ alg: 'RS256', kid: 'k1' }) + '.' + b64u({ iss: 'https://cruztrd.cloudflareaccess.com', aud: ['aud1'], exp: Math.floor(Date.now() / 1000) + 600, email: 'esteban@cruztrd.com' });
+  const token = d + '.' + Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', par.privateKey, new TextEncoder().encode(d))).toString('base64url');
+  const pedir = async (cuerpo, conToken = true) => {
+    const r = req('/api/equipo/whatsapp?vista=negocios', { metodo: cuerpo ? 'POST' : 'GET', cuerpo }); if (conToken) r.headers.set('cf-access-jwt-assertion', token);
+    const res = await (cuerpo ? equipo.onRequestPost : equipo.onRequestGet)({ request: r, env }); return { status: res.status, ...(await res.json()) };
+  };
+  const original = globalThis.fetch; globalThis.fetch = async () => new Response(JSON.stringify({ keys: [jwk] }));
+  try {
+    assert.equal((await pedir({ accion: 'cancelar_negocio', slug: 'dulce', confirmar: 'Dulce Hogar' }, false)).status, 403);
+    assert.equal((await pedir({ accion: 'cancelar_negocio', slug: 'dulce', confirmar: 'dulce' })).status, 400);
+    assert.equal((await pedir({ accion: 'cancelar_negocio', slug: 'nadie', confirmar: 'x' })).status, 404);
+    assert.equal((await pedir()).negocios.length, 1);
+    assert.equal((await pedir({ accion: 'cancelar_negocio', slug: 'dulce', confirmar: 'Dulce Hogar' })).status, 200);
+    const l = await pedir(); assert.equal(l.negocios.length, 0); assert.equal(l.reposo[0].nombre, 'Dulce Hogar');
+  } finally { globalThis.fetch = original; }
+  const ev = await env.WA_DB.prepare('SELECT tipo, detalle FROM wa_evento').first();
+  assert.equal(ev.tipo, 'negocio_cancelado'); assert.ok(!ev.detalle.includes('Dulce'));
 });

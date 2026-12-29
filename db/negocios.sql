@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS negocio (
   campos             TEXT NOT NULL DEFAULT '[]',        -- JSON [{clave, nombre}] campos del CRM
   catalogo           TEXT NOT NULL DEFAULT '[]',        -- JSON [{codigo, nombre, precio, detalle}]
   pago               TEXT,                              -- cómo le pagan al negocio (lo dice la IA tal cual)
-  estado             TEXT NOT NULL DEFAULT 'piloto',    -- piloto | activo | pausado | cancelado
+  estado             TEXT NOT NULL DEFAULT 'piloto',    -- piloto | activo | pausado (al cancelar, la fila se borra)
   tope_ia_mes        INTEGER NOT NULL DEFAULT 1500,     -- respuestas de la IA al mes (cuida el costo)
   sesion_ver         INTEGER NOT NULL DEFAULT 1,        -- sube al cambiar el correo o al cerrar sesiones: invalida las cookies
   creado_at          INTEGER NOT NULL,
@@ -75,3 +75,15 @@ CREATE INDEX IF NOT EXISTS idx_neg_pedido ON neg_pedido (negocio_id, creado_at D
 -- Panel de cada negocio: pedidos de enlace de entrada (uno por minuto) y enlaces ya usados (una sola vez).
 CREATE TABLE IF NOT EXISTS neg_acceso (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL, pedido_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS neg_enlace (firma TEXT PRIMARY KEY, usado_at INTEGER NOT NULL);
+
+-- Números de negocios que cancelaron: 15 días contestando «Este número ya no atiende a [nombre]» y después se borra la
+-- fila y el número se puede asignar a otro negocio. Al cancelar se borra todo lo demás del negocio en ese momento.
+CREATE TABLE IF NOT EXISTS neg_reposo (
+  phone_number_id TEXT PRIMARY KEY,
+  telefono        TEXT,
+  nombre          TEXT NOT NULL,       -- lo único que se conserva del negocio, para la respuesta automática
+  cancelado_at    INTEGER NOT NULL,
+  libre_at        INTEGER NOT NULL
+);
+-- A quién ya se le contestó (una vez al día). «quien» es una huella (HMAC), no el número de la persona.
+CREATE TABLE IF NOT EXISTS neg_reposo_aviso (phone_number_id TEXT NOT NULL, quien TEXT NOT NULL, avisado_at INTEGER NOT NULL, PRIMARY KEY (phone_number_id, quien));

@@ -110,6 +110,40 @@
       });
     }).catch(function (e) { c.textContent = e.message; c.className = 'linea pend'; });
   }
+  // Números alquilados: qué negocio usa cada uno, cancelar un negocio y qué números están en reposo.
+  function pintarNegocios(mensaje) {
+    var c = $('negociosLista'); if (!c) return;
+    api('?vista=negocios').then(function (j) {
+      c.textContent = '';
+      if (mensaje) c.appendChild(el('div', 'aviso', mensaje));
+      if (!j.negocios.length && !j.reposo.length) c.appendChild(el('div', 'vacio', 'Todavía no hay números alquilados.'));
+      j.negocios.forEach(function (n) {
+        var f = el('div', 'neg'); f.appendChild(el('b', null, n.nombre));
+        f.appendChild(el('span', 'd', (n.telefono || n.phone_number_id || 'sin número') + ' · ' + n.estado + ' · ' + n.contactos + ' contactos · ' + n.pedidos_mes + ' pedidos este mes'));
+        var b = el('button', null, 'Cancelar negocio'); b.type = 'button'; f.appendChild(b);
+        b.addEventListener('click', function () { b.hidden = true; f.appendChild(confirmarCancelacion(n, function () { b.hidden = false; b.focus(); })); f.querySelector('input').focus(); });
+        c.appendChild(f);
+      });
+      j.reposo.forEach(function (r) {
+        var f = el('div', 'neg'); f.appendChild(el('b', null, r.telefono || r.phone_number_id)); f.appendChild(el('span', 'tag humano', 'En reposo'));
+        f.appendChild(el('span', 'd', 'Atendía a ' + r.nombre + ' · se puede asignar a otro negocio desde el ' + hora(r.libre_at))); c.appendChild(f);
+      });
+    }).catch(function (e) { c.textContent = e.message; });
+  }
+  function confirmarCancelacion(n, volver) {
+    var f = el('form'); f.appendChild(el('p', null, 'Se borran ahora mismo todos los chats, pedidos y datos de ' + n.nombre + '. No se puede deshacer.' + (n.phone_number_id ? ' El número queda 15 días en reposo.' : '') + ' Para confirmar, escribe el nombre del negocio.'));
+    var i = el('input'); i.required = true; i.autocomplete = 'off'; i.placeholder = n.nombre; i.setAttribute('aria-label', 'Nombre del negocio para confirmar');
+    var si = el('button', 'borrar', 'Borrar y cancelar'); si.type = 'submit';
+    var no = el('button', null, 'Volver'); no.type = 'button'; no.addEventListener('click', function () { f.remove(); volver(); });
+    var err = el('p'); f.appendChild(i); f.appendChild(si); f.appendChild(no); f.appendChild(err);
+    f.addEventListener('submit', function (ev) {
+      ev.preventDefault(); si.disabled = true; err.textContent = '';
+      api('', { accion: 'cancelar_negocio', slug: n.slug, confirmar: i.value }).then(function () { pintarNegocios(n.nombre + ' quedó cancelado y sus datos se borraron.'); })
+        .catch(function (e) { si.disabled = false; err.textContent = e.message; });
+    });
+    return f;
+  }
+  $('negocios').addEventListener('toggle', function () { if ($('negocios').open) pintarNegocios(); });
   pintarLinea();
   cargar(); temporizador = setInterval(function () { cargar(); }, 30000);
 })();

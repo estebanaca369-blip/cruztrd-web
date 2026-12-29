@@ -46,6 +46,11 @@ form.resp button{background:var(--verde);color:#04130E;border:0;border-radius:10
 .linea.ok span{color:var(--verde)}.linea.pend span{color:var(--alerta)}
 .linea form{display:flex;gap:8px}.linea input{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 10px;width:150px;font:inherit}
 .linea button{background:var(--verde);color:#04130E;border:0;border-radius:8px;padding:6px 14px;font-weight:600}
+.negocios{border-top:1px solid var(--line);padding:10px 20px;font-size:14px}.negocios summary{cursor:pointer;color:var(--mut)}
+.neg{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--line)}.neg .d{color:var(--mut);font-size:13px}
+.neg button{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 12px;font-size:13px}.neg button.borrar{border-color:var(--rojo)}
+.neg form{width:100%;display:flex;gap:8px;flex-wrap:wrap;align-items:center}.neg form p{width:100%;margin:0;color:var(--alerta);font-size:13.5px}
+.neg input{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font:inherit;min-width:220px}
 :focus-visible{outline:2px solid var(--verde);outline-offset:2px}
 @media (max-width:760px){main{grid-template-columns:1fr}.lista{max-height:40vh;border-right:0;border-bottom:1px solid var(--line)}.m{max-width:90%}}
 </style>
@@ -55,6 +60,10 @@ form.resp button{background:var(--verde);color:#04130E;border:0;border-radius:10
 <div class="linea" id="linea" aria-live="polite">Revisando la línea…</div>
 <section class="kpis" id="kpis" aria-label="Indicadores de los últimos 30 días"></section>
 <div class="embudo" id="embudo" aria-label="Embudo comercial"></div>
+<details class="negocios" id="negocios">
+  <summary>Números alquilados</summary>
+  <div id="negociosLista" aria-live="polite"></div>
+</details>
 <main>
   <nav class="lista" aria-label="Conversaciones">
     <div class="filtros" role="group" aria-label="Filtrar">
@@ -66,6 +75,6 @@ form.resp button{background:var(--verde);color:#04130E;border:0;border-radius:10
   </nav>
   <section class="conv" id="conv" aria-live="polite"><div class="vacio">Elige una conversación.</div></section>
 </main>
-<script src="/assets/equipo-wa.js?v=2"></script>
+<script src="/assets/equipo-wa.js?v=3"></script>
 </body>
 </html>
