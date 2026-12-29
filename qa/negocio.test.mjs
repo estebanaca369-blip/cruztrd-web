@@ -1,0 +1,191 @@
+// Pruebas de la Línea IA (números alquilados a negocios), sin red: node --test qa/
+// La base es SQLite de Node envuelta para parecerse a D1; Meta y la IA son simuladas.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { leerCatalogo, leerCampos, calcularPedido, nuevaEtapaNeg, mezclarDatos, sistemaNegocio, decidirNegocio, asegurarEsquema, procesarNegocio } from '../functions/api/whatsapp-negocio.js';
+import { procesar } from '../functions/api/whatsapp.js';
+
+function d1() {
+  const s = new DatabaseSync(':memory:');
+  const prep = (sql) => {
+    let args = [];
+    const o = {
+      bind: (...a) => { args = a.map((x) => (x === undefined ? null : x)); return o; },
+      run: async () => { const r = s.prepare(sql).run(...args); return { meta: { changes: r.changes } }; },
+      first: async () => { const r = s.prepare(sql).get(...args); return r ? { ...r } : null; },
+      all: async () => ({ results: s.prepare(sql).all(...args).map((r) => ({ ...r })) }),
+    };
+    return o;
+  };
+  return { prepare: prep, batch: async (ps) => { for (const p of ps) await p.run(); }, crudo: s };
+}
+
+const CAT = JSON.stringify([
+  { codigo: 'TORTA', nombre: 'Torta de chocolate', precio: 18.5, detalle: '8 porciones' },
+  { codigo: 'CUP', nombre: 'Cupcake', precio: 2 },
+  { codigo: 'MAL', nombre: '', precio: 3 },
+  { codigo: 'NEG', nombre: 'Negativo', precio: -1 },
+  { codigo: 'CUP', nombre: 'Duplicado', precio: 9 },
+]);
+
+test('catálogo: descarta inválidos y duplicados', () => {
+  const c = leerCatalogo(CAT);
+  assert.deepEqual(c.map((x) => x.codigo), ['TORTA', 'CUP']);
+  assert.equal(c[1].precio, 2);
+  assert.deepEqual(leerCatalogo('no es json'), []);
+});
+
+test('campos: claves limpias, sin duplicados', () => {
+  assert.deepEqual(leerCampos('[{"clave":"Ciudad!","nombre":"Ciudad"},{"clave":"ciudad","nombre":"otra"},{"clave":"","nombre":"x"}]'), [{ clave: 'ciudad', nombre: 'Ciudad' }]);
+});
+
+test('pedido: el total sale del catálogo, no de la IA', () => {
+  const c = leerCatalogo(CAT);
+  const r = calcularPedido(c, [{ codigo: 'TORTA', cantidad: 2, precio: 1 }, { codigo: 'CUP', cantidad: 3 }, { codigo: 'CUP', cantidad: 1 }, { codigo: 'NADA', cantidad: 1 }, { codigo: 'CUP', cantidad: 0 }]);
+  assert.equal(r.total_cent, 3700 + 800);
+  assert.equal(r.lineas.find((l) => l.codigo === 'CUP').cantidad, 4);
+  assert.deepEqual(r.noEncontrados, ['NADA', 'CUP (cantidad inválida)']);
+});
+
+test('etapa: solo avanza; cliente solo lo pone una persona', () => {
+  assert.equal(nuevaEtapaNeg('nuevo', 'pedido'), 'pedido');
+  assert.equal(nuevaEtapaNeg('pedido', 'interesado'), 'pedido');
+  assert.equal(nuevaEtapaNeg('interesado', 'cliente'), 'interesado');
+  assert.equal(nuevaEtapaNeg('interesado', 'descartado'), 'interesado');
+  assert.equal(nuevaEtapaNeg('nuevo', 'inventada'), 'nuevo');
+});
+
+test('datos del CRM: solo campos definidos y sin claves', () => {
+  const campos = [{ clave: 'ciudad', nombre: 'Ciudad' }, { clave: 'notas', nombre: 'Notas' }];
+  const r = JSON.parse(mezclarDatos('{"ciudad":"Quito"}', { ciudad: 'Cuenca', extra: 'x', notas: 'mi clave es abc123' }, campos));
+  assert.deepEqual(Object.keys(r).sort(), ['ciudad', 'notas']);
+  assert.equal(r.ciudad, 'Cuenca');
+  assert.match(r.notas, /\[clave tapada\]/);
+});
+
+test('instrucciones: llevan el catálogo y avisan si no hay', () => {
+  assert.match(sistemaNegocio({ nombre: 'Dulce', catalogo: CAT, campos: '[]' }), /\[TORTA\] Torta de chocolate: \$18\.50/);
+  assert.match(sistemaNegocio({ nombre: 'Dulce', catalogo: '[]', campos: '[]' }), /no des precios/);
+});
+
+test('decidir: registra pedido, devuelve el total calculado y luego responde', async () => {
+  const llamadas = [];
+  const ia = async (env, sistema, msgs) => {
+    llamadas.push(msgs);
+    if (llamadas.length === 1) return { content: [{ type: 'tool_use', id: 't1', name: 'registrar_pedido', input: { items: [{ codigo: 'TORTA', cantidad: 1 }], nota: 'entrega sábado' } }] };
+    return { content: [{ type: 'tool_use', id: 't2', name: 'responder', input: { texto: 'Listo', etapa: 'pedido' } }] };
+  };
+  const guardados = [];
+  const r = await decidirNegocio({}, { nombre: 'Dulce', catalogo: CAT, campos: '[]' }, [{ role: 'user', content: [{ type: 'text', text: 'una torta' }] }], async (calc, nota) => { guardados.push({ calc, nota }); return 7; }, ia);
+  assert.equal(r.texto, 'Listo'); assert.equal(r.pedidos, 1);
+  assert.equal(guardados[0].calc.total_cent, 1850);
+  const resultado = JSON.parse(llamadas[1].at(-1).content[0].content);
+  assert.equal(resultado.total, '$18.50'); assert.equal(resultado.pedido, 7);
+});
+
+test('decidir: pedido sin códigos válidos no se guarda', async () => {
+  let n = 0;
+  const ia = async (env, s, msgs) => (++n === 1
+    ? { content: [{ type: 'tool_use', id: 't1', name: 'registrar_pedido', input: { items: [{ codigo: 'X', cantidad: 1 }] } }] }
+    : { content: [{ type: 'tool_use', id: 't2', name: 'responder', input: { texto: 'ok', etapa: 'interesado' } }] });
+  let guardo = false;
+  const r = await decidirNegocio({}, { nombre: 'D', catalogo: CAT, campos: '[]' }, [{ role: 'user', content: [{ type: 'text', text: 'x' }] }], async () => { guardo = true; return 1; }, ia);
+  assert.equal(guardo, false); assert.equal(r.pedidos, 0);
+});
+
+// ── Flujo completo con base, Meta e IA simuladas ────────────────────────────────────────────────
+function simularRed(respuestasIA) {
+  const enviados = [], correos = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, op = {}) => {
+    const u = String(url);
+    if (u.startsWith('https://graph.facebook.com')) {
+      const b = JSON.parse(op.body || '{}');
+      if (b.type) enviados.push({ url: u, b });
+      return new Response(JSON.stringify({ messages: [{ id: 'wamid.out' + enviados.length }] }), { status: 200 });
+    }
+    if (u.startsWith('https://api.anthropic.com')) {
+      const sig = respuestasIA.shift();
+      return new Response(JSON.stringify(sig), { status: 200 });
+    }
+    if (u.startsWith('https://api.resend.com')) { correos.push(JSON.parse(op.body)); return new Response('{}', { status: 200 }); }
+    throw new Error('red no simulada: ' + u);
+  };
+  return { enviados, correos, restaurar: () => { globalThis.fetch = original; } };
+}
+
+async function preparar() {
+  const db = d1();
+  await asegurarEsquema(db);
+  await db.prepare("INSERT INTO negocio (slug, phone_number_id, nombre, correo, catalogo, campos, pago, creado_at) VALUES ('dulce', '222', 'Dulce Hogar', 'duena@ejemplo.com', ?1, '[{\"clave\":\"ciudad\",\"nombre\":\"Ciudad\"}]', 'Transferencia al Banco X', 1)").bind(CAT).run();
+  return { WA_DB: db, WA_TOKEN: 't', WA_PHONE_NUMBER_ID: '111', ANTHROPIC_API_KEY: 'k', RESEND_API_KEY: 'r' };
+}
+const msg = (o) => ({ phoneNumberId: '222', waId: '593911111111', nombre: 'Luis', waMessageId: 'wamid.in' + Math.random(), tipo: 'texto', texto: 'hola', cuando: Date.now(), ...o });
+
+test('flujo: el mensaje al número alquilado lo responde el negocio y queda su pedido', async () => {
+  const env = await preparar();
+  const red = simularRed([
+    { content: [{ type: 'tool_use', id: 'a', name: 'registrar_pedido', input: { items: [{ codigo: 'CUP', cantidad: 6 }], nota: 'Quito norte' } }] },
+    { content: [{ type: 'tool_use', id: 'b', name: 'responder', input: { texto: 'Tu pedido quedó en $12.00', etapa: 'pedido', nombre: 'Luis', datos: { ciudad: 'Quito', hack: 'x' } } }] },
+  ]);
+  try { await procesar(env, msg({ texto: 'quiero 6 cupcakes' })); } finally { red.restaurar(); }
+  const p = await env.WA_DB.prepare('SELECT * FROM neg_pedido').first();
+  assert.equal(p.total_cent, 1200); assert.equal(p.negocio_id, 1);
+  const c = await env.WA_DB.prepare('SELECT * FROM neg_conv').first();
+  assert.equal(c.etapa, 'pedido'); assert.deepEqual(JSON.parse(c.datos), { ciudad: 'Quito' });
+  assert.ok(red.enviados.some((e) => e.url.includes('/222/messages')), 'responde desde el número del negocio');
+  assert.ok(!red.enviados.some((e) => e.url.includes('/111/')), 'nunca desde el número de CruzTRD');
+  assert.equal(red.correos.length, 1); assert.deepEqual(red.correos[0].to, ['duena@ejemplo.com']);
+  assert.match(red.correos[0].subject, /\$12\.00/);
+  const n = await env.WA_DB.prepare("SELECT count(*) AS n FROM wa_msg").first().catch(() => null);
+  assert.equal(n, null, 'no toca las tablas de CruzTRD');
+});
+
+test('flujo: número sin negocio o cancelado no responde; reintento de Meta no duplica', async () => {
+  const env = await preparar();
+  const red = simularRed([{ content: [{ type: 'tool_use', id: 'b', name: 'responder', input: { texto: 'hola', etapa: 'nuevo' } }] }]);
+  try {
+    await procesarNegocio(env, msg({ phoneNumberId: '999' }));
+    assert.equal(red.enviados.length, 0);
+    const m = msg({ waMessageId: 'wamid.igual' });
+    await procesarNegocio(env, m); await procesarNegocio(env, m);
+    assert.equal(red.enviados.length, 1);
+    await env.WA_DB.prepare("UPDATE negocio SET estado = 'cancelado'").run();
+    await procesarNegocio(env, msg());
+    assert.equal(red.enviados.length, 1);
+  } finally { red.restaurar(); }
+});
+
+test('flujo: tope mensual de la IA pasa la conversación a una persona', async () => {
+  const env = await preparar();
+  await env.WA_DB.prepare('UPDATE negocio SET tope_ia_mes = 0').run();
+  const red = simularRed([]);
+  try { await procesarNegocio(env, msg()); } finally { red.restaurar(); }
+  const c = await env.WA_DB.prepare('SELECT estado, motivo FROM neg_conv').first();
+  assert.equal(c.estado, 'humano'); assert.match(c.motivo, /tope/);
+  assert.equal(red.enviados.length, 0); assert.equal(red.correos.length, 1);
+});
+
+test('flujo: el mismo cliente en dos negocios son dos fichas separadas', async () => {
+  const env = await preparar();
+  await env.WA_DB.prepare("INSERT INTO negocio (slug, phone_number_id, nombre, correo, creado_at) VALUES ('otro', '333', 'Otro', 'o@e.com', 1)").run();
+  const r = () => ({ content: [{ type: 'tool_use', id: 'b', name: 'responder', input: { texto: 'hola', etapa: 'nuevo' } }] });
+  const red = simularRed([r(), r()]);
+  try { await procesarNegocio(env, msg()); await procesarNegocio(env, msg({ phoneNumberId: '333' })); } finally { red.restaurar(); }
+  const { results } = await env.WA_DB.prepare('SELECT negocio_id FROM neg_conv ORDER BY negocio_id').all();
+  assert.deepEqual(results.map((x) => x.negocio_id), [1, 2]);
+});
+
+import { validarNegocio, guardarNegocio, listaNegocios } from '../functions/api/whatsapp-negocio.js';
+test('alta de negocio: valida, no deja usar el número de CruzTRD ni repetir número', async () => {
+  assert.ok(validarNegocio({ slug: 'A B', nombre: '', correo: 'x' }).errores.length >= 3);
+  const env = await preparar();
+  assert.match((await guardarNegocio(env, { slug: 'nuevo', nombre: 'N', correo: 'n@e.com', phone_number_id: '111' }, '111')).error, /CruzTRD/);
+  assert.match((await guardarNegocio(env, { slug: 'nuevo', nombre: 'N', correo: 'n@e.com', phone_number_id: '222' }, '111')).error, /asignado/);
+  const ok = await guardarNegocio(env, { slug: 'nuevo', nombre: 'N', correo: 'n@e.com', phone_number_id: '444', catalogo: [{ codigo: 'A', nombre: 'a', precio: 1 }] }, '111');
+  assert.equal(ok.ok, true); assert.equal(JSON.parse(ok.negocio.catalogo).length, 1);
+  const c = await guardarNegocio(env, { slug: 'nuevo', nombre: 'N', correo: 'n@e.com', phone_number_id: '444', estado: 'cancelado' }, '111');
+  assert.ok(c.negocio.cancelado_at);
+  const l = await listaNegocios(env); assert.equal(l.length, 2);
+});
