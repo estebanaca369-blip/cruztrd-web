@@ -9,8 +9,8 @@
 //     costar más que eso.
 import { enviarTexto, marcarLeido, bajarMedia, transcribir, vozActiva, sintetizarVoz, enviarNotaDeVoz, anotarFallo, b64, taparClaves, botonesValidos, historialParaIA, hex } from './whatsapp.js';
 
-const AV = '2023-06-01';
-const MODELO = (env) => (env && env.NEG_MODELO) || 'claude-haiku-5-5';
+export const AV = '2023-06-01';
+export const MODELO = (env) => (env && env.NEG_MODELO) || 'claude-haiku-5-5';
 const AUDIO_MAX = 16 * 1024 * 1024;
 const IMG_MAX = 5 * 1024 * 1024;
 const MAX_IA_POR_HORA = 30;      // por cliente del negocio
@@ -22,7 +22,7 @@ const ESQUEMA_OK = new WeakSet(); // una vez por base y por instancia del worker
 export async function asegurarEsquema(db) {
   if (ESQUEMA_OK.has(db)) return;
   await db.batch([
-    db.prepare(`CREATE TABLE IF NOT EXISTS negocio (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, phone_number_id TEXT UNIQUE, telefono TEXT, nombre TEXT NOT NULL, logo_url TEXT, color TEXT, correo TEXT NOT NULL, brief TEXT, conocimiento TEXT, campos TEXT NOT NULL DEFAULT '[]', catalogo TEXT NOT NULL DEFAULT '[]', pago TEXT, estado TEXT NOT NULL DEFAULT 'piloto', tope_ia_mes INTEGER NOT NULL DEFAULT 1500, sesion_ver INTEGER NOT NULL DEFAULT 1, creado_at INTEGER NOT NULL, cancelado_at INTEGER)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS negocio (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, phone_number_id TEXT UNIQUE, telefono TEXT, nombre TEXT NOT NULL, logo_url TEXT, color TEXT, correo TEXT NOT NULL, brief TEXT, conocimiento TEXT, campos TEXT NOT NULL DEFAULT '[]', catalogo TEXT NOT NULL DEFAULT '[]', pago TEXT, estado TEXT NOT NULL DEFAULT 'piloto', tope_ia_mes INTEGER NOT NULL DEFAULT 1500, sesion_ver INTEGER NOT NULL DEFAULT 1, creado_at INTEGER NOT NULL, cancelado_at INTEGER, modulos TEXT NOT NULL DEFAULT '{}')`),
     db.prepare(`CREATE TABLE IF NOT EXISTS neg_conv (id INTEGER PRIMARY KEY AUTOINCREMENT, negocio_id INTEGER NOT NULL REFERENCES negocio(id), wa_id TEXT NOT NULL, nombre_perfil TEXT, nombre TEXT, datos TEXT NOT NULL DEFAULT '{}', etapa TEXT NOT NULL DEFAULT 'nuevo', estado TEXT NOT NULL DEFAULT 'ia', resumen TEXT, motivo TEXT, sin_leer INTEGER NOT NULL DEFAULT 0, creada_at INTEGER NOT NULL, ultimo_entrante_at INTEGER, ultimo_mensaje_at INTEGER, derivada_at INTEGER, UNIQUE (negocio_id, wa_id))`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_neg_conv_ult ON neg_conv (negocio_id, ultimo_mensaje_at DESC)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS neg_msg (id INTEGER PRIMARY KEY AUTOINCREMENT, negocio_id INTEGER NOT NULL, conv_id INTEGER NOT NULL REFERENCES neg_conv(id), wa_msg_id TEXT UNIQUE, dir TEXT NOT NULL, autor TEXT NOT NULL, tipo TEXT NOT NULL, texto TEXT, creado_at INTEGER NOT NULL, estado TEXT, error TEXT)`),
@@ -34,7 +34,14 @@ export async function asegurarEsquema(db) {
     db.prepare(`CREATE TABLE IF NOT EXISTS neg_enlace (firma TEXT PRIMARY KEY, usado_at INTEGER NOT NULL)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS neg_reposo (phone_number_id TEXT PRIMARY KEY, telefono TEXT, nombre TEXT NOT NULL, cancelado_at INTEGER NOT NULL, libre_at INTEGER NOT NULL)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS neg_reposo_aviso (phone_number_id TEXT NOT NULL, quien TEXT NOT NULL, avisado_at INTEGER NOT NULL, PRIMARY KEY (phone_number_id, quien))`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS neg_armado (negocio_id INTEGER PRIMARY KEY, chat TEXT NOT NULL DEFAULT '[]', propuesta TEXT, base TEXT, ver INTEGER NOT NULL DEFAULT 1, mes INTEGER NOT NULL DEFAULT 0, usos INTEGER NOT NULL DEFAULT 0)`),
   ]);
+  // Bases creadas antes de los módulos (29/12/2026): falta la columna. Si dos instancias la agregan a la vez, gana una.
+  const tiene = async () => (await db.prepare('PRAGMA table_info(negocio)').all()).results.some((c) => c.name === 'modulos');
+  if (!(await tiene())) {
+    try { await db.prepare("ALTER TABLE negocio ADD COLUMN modulos TEXT NOT NULL DEFAULT '{}'").run(); }
+    catch (e) { if (!(await tiene())) throw e; }
+  }
   ESQUEMA_OK.add(db);
 }
 
@@ -65,6 +72,9 @@ export function leerCampos(texto) {
   }
   return out.slice(0, 20);
 }
+
+// Módulos que el negocio enciende o apaga. Pedidos viene encendido.
+export function leerModulos(texto) { const m = json(texto, {}); return { pedidos: !(m && m.pedidos === false) }; }
 
 const dinero = (n) => '$' + Number(n).toFixed(2);
 
@@ -105,12 +115,12 @@ export function mezclarDatos(actualTexto, nuevos, campos) {
 }
 
 export function sistemaNegocio(n) {
-  const catalogo = leerCatalogo(n.catalogo), campos = leerCampos(n.campos);
+  const catalogo = leerCatalogo(n.catalogo), campos = leerCampos(n.campos), { pedidos } = leerModulos(n.modulos);
   const lista = catalogo.length
     ? catalogo.map((p) => `- [${p.codigo}] ${p.nombre}: ${dinero(p.precio)}${p.detalle ? ' — ' + p.detalle : ''}`).join('\n')
     : '(Este negocio todavía no cargó su catálogo: no des precios; si preguntan, pasa la conversación a una persona.)';
   const datos = campos.length ? campos.map((c) => `- ${c.clave}: ${c.nombre}`).join('\n') : '- (ninguno)';
-  return `Eres el asistente de WhatsApp de «${n.nombre}». Atiendes a sus clientes en su nombre: respondes dudas, ayudas a elegir y tomas pedidos.
+  return `Eres el asistente de WhatsApp de «${n.nombre}». Atiendes a sus clientes en su nombre: respondes dudas${pedidos ? ', ayudas a elegir y tomas pedidos' : ' y ayudas a elegir'}.
 
 LO QUE SABES DEL NEGOCIO (es lo único que sabes; no inventes nada fuera de esto)
 ${String(n.conocimiento || n.brief || '').slice(0, 12000) || '(Sin información todavía.)'}
@@ -119,18 +129,19 @@ CATÁLOGO Y PRECIOS (los únicos precios que existen)
 ${lista}
 
 CÓMO SE PAGA
-${n.pago ? String(n.pago).slice(0, 1500) : '(No está definido: cuando haya un pedido, di que una persona del negocio le confirma cómo pagar.)'}
+${n.pago ? String(n.pago).slice(0, 1500) : '(No está definido: si preguntan, di que una persona del negocio le confirma cómo pagar.)'}
 
 DATOS DEL CLIENTE QUE EL NEGOCIO QUIERE GUARDAR (pídelos con naturalidad, no todos de golpe)
 ${datos}
 
 TU TRABAJO
 1. Responde corto, cálido y claro, como un buen vendedor del negocio. Máximo 3 párrafos breves.
-2. Para vender: cuando el cliente ya sabe qué quiere y cuánto, llama a registrar_pedido con los códigos del catálogo y las cantidades. El total te lo devuelve la herramienta: dilo tal cual, nunca lo calcules tú. Después explica cómo pagar con lo de «CÓMO SE PAGA».
+${pedidos ? '2. Para vender: cuando el cliente ya sabe qué quiere y cuánto, llama a registrar_pedido con los códigos del catálogo y las cantidades. El total te lo devuelve la herramienta: dilo tal cual, nunca lo calcules tú. Después explica cómo pagar con lo de «CÓMO SE PAGA».'
+  : '2. Este negocio no toma pedidos por aquí. Cuando el cliente quiera comprar, contratar o reservar, pregunta lo que falte de los datos de arriba y pasa la conversación a una persona (derivar=true). Nunca digas que algo quedó pedido, reservado o confirmado.'}
 3. Nunca des un precio, descuento, plazo de entrega o promoción que no esté arriba.
 4. Pasa la conversación a una persona del negocio (derivar=true) cuando: pide algo que no está en lo que sabes; quiere un descuento o un cambio especial; hay un reclamo o está molesto; pide hablar con alguien; o confirmó un pedido y falta coordinar algo.
 5. Guarda en «datos» lo que el cliente te dio de los campos de arriba (con esas claves).
-6. Marca la etapa: nuevo, interesado (pregunta por algo concreto), pedido (registraste un pedido), descartado (spam o nada que ver).
+6. Marca la etapa: nuevo, interesado (pregunta por algo concreto), ${pedidos ? 'pedido (registraste un pedido), ' : ''}descartado (spam o nada que ver).
 
 NOTAS DE VOZ
 - Un mensaje que empieza con «[nota de voz, transcrita]» es un audio del cliente pasado a texto. Puede traer palabras mal reconocidas: guíate por el catálogo y el contexto, y si pide algo, repite en tu respuesta lo que entendiste (producto y cantidad).
@@ -177,11 +188,14 @@ export const HERRAMIENTAS_NEG = [
   },
 ];
 
-async function claudeNeg(env, sistema, mensajes) {
+// Con el módulo Pedidos apagado, la IA no tiene cómo registrar uno.
+const herramientasDe = (n) => (leerModulos(n.modulos).pedidos ? HERRAMIENTAS_NEG : HERRAMIENTAS_NEG.filter((h) => h.name !== 'registrar_pedido'));
+
+async function claudeNeg(env, sistema, mensajes, herramientas) {
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': AV },
-    body: JSON.stringify({ model: MODELO(env), max_tokens: 1200, system: [{ type: 'text', text: sistema, cache_control: { type: 'ephemeral' } }], tools: HERRAMIENTAS_NEG, tool_choice: { type: 'any' }, messages: mensajes }),
+    body: JSON.stringify({ model: MODELO(env), max_tokens: 1200, system: [{ type: 'text', text: sistema, cache_control: { type: 'ephemeral' } }], tools: herramientas, tool_choice: { type: 'any' }, messages: mensajes }),
   });
   if (!r.ok) throw new Error('anthropic ' + r.status);
   return r.json();
@@ -189,15 +203,15 @@ async function claudeNeg(env, sistema, mensajes) {
 
 // La IA puede registrar pedidos (cada uno se guarda con guardarPedido) y termina con responder.
 export async function decidirNegocio(env, negocio, mensajes, guardarPedido, llamarIA = claudeNeg) {
-  const sistema = sistemaNegocio(negocio), catalogo = leerCatalogo(negocio.catalogo);
+  const sistema = sistemaNegocio(negocio), catalogo = leerCatalogo(negocio.catalogo), herramientas = herramientasDe(negocio);
   const msgs = mensajes.slice();
   let pedidos = 0;
   for (let vuelta = 0; vuelta < 4; vuelta++) {
-    const d = await llamarIA(env, sistema, msgs);
+    const d = await llamarIA(env, sistema, msgs, herramientas);
     const usos = (d.content || []).filter((c) => c.type === 'tool_use');
     const resp = usos.find((u) => u.name === 'responder');
     if (resp) return { ...(resp.input || {}), pedidos };
-    const ped = usos.find((u) => u.name === 'registrar_pedido');
+    const ped = usos.find((u) => u.name === 'registrar_pedido' && herramientas.some((h) => h.name === u.name));
     if (!ped) break;
     const calc = calcularPedido(catalogo, ped.input && ped.input.items);
     let resultado;
@@ -220,7 +234,7 @@ async function guardarMsg(db, negocioId, m) {
   return (r.meta && r.meta.changes) > 0;
 }
 
-function inicioDeMes(ahora = Date.now()) { const d = new Date(ahora - 5 * 3600 * 1000); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) + 5 * 3600 * 1000; } // mes de Ecuador
+export function inicioDeMes(ahora = Date.now()) { const d = new Date(ahora - 5 * 3600 * 1000); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) + 5 * 3600 * 1000; } // mes de Ecuador
 
 async function avisar(env, negocio, asunto, texto) {
   if (!env.RESEND_API_KEY || !negocio.correo) return;
@@ -286,15 +300,17 @@ export function montos(texto) {
   }
   return out.filter((x) => Number.isFinite(x));
 }
+// Lo que el negocio escribió en su ficha, también en los nombres y detalles del catálogo («porción a $2», «70% cacao»).
+const textosFicha = (n) => [n.conocimiento, n.brief, n.pago, ...leerCatalogo(n.catalogo).map((p) => p.nombre + ' ' + p.detalle)];
 export function montosPermitidos(negocio, calculados) {
   const ok = new Set(leerCatalogo(negocio.catalogo).map((p) => Math.round(p.precio * 100)));
-  for (const t of [negocio.conocimiento, negocio.brief, negocio.pago]) for (const v of montos(t)) ok.add(v);
+  for (const t of textosFicha(negocio)) for (const v of montos(t)) ok.add(v);
   for (const c of calculados) { ok.add(c.total_cent); for (const l of c.lineas) { ok.add(l.subtotal_cent); ok.add(Math.round(l.precio * 100)); } }
   return ok;
 }
 // Porcentajes y palabras de promoción: solo si la ficha del negocio las tiene («2x1», «envío gratis», «10%»…).
 export function porcentajes(texto) { return [...String(texto || '').matchAll(/(\d{1,3}(?:[.,]\d{1,2})?)\s?(?:%|por\s?ciento)/gi)].map((m) => Number(m[1].replace(',', '.'))); }
-const PROMO = [/\bgratis\b/i, /\bsin\s+costo\b/i, /\bdescuentos?\b/i, /\bcosto\s+cero\b/i, /\bsin\s+(?:re)?cargo\b/i, /\bregalo\b/i, /\bcortes[ií]a\b/i];
+export const PROMO = [/\bgratis\b/i, /\bsin\s+costo\b/i, /\bdescuentos?\b/i, /\bcosto\s+cero\b/i, /\bsin\s+(?:re)?cargo\b/i, /\bregalo\b/i, /\bcortes[ií]a\b/i];
 // «2x1», «dos por uno», «3 por 2»… en la forma «2x1». No confunde «3 por 2.50 dólares», «$3 por 2 unidades» ni medidas.
 const NUM = { uno: 1, dos: 2, tres: 3, cuatro: 4 };
 export function nxm(texto) {
@@ -304,7 +320,7 @@ export function nxm(texto) {
 export function textoSeguro(texto, negocio, calculados) {
   const ok = montosPermitidos(negocio, calculados);
   const raros = montos(texto).filter((v) => !ok.has(v)).map((v) => '$' + (v / 100).toFixed(2));
-  const ficha = [negocio.conocimiento, negocio.brief, negocio.pago].join('\n');
+  const ficha = textosFicha(negocio).join('\n');
   const pctFicha = new Set(porcentajes(ficha));
   for (const v of porcentajes(texto)) if (!pctFicha.has(v)) raros.push(v + '%');
   const nxmFicha = new Set(nxm(ficha));
@@ -464,6 +480,7 @@ export async function cancelarNegocio(env, slug) {
     db.prepare('DELETE FROM neg_pedido WHERE negocio_id = ?1').bind(n.id),
     db.prepare('DELETE FROM neg_conv WHERE negocio_id = ?1').bind(n.id),
     db.prepare('DELETE FROM neg_acceso WHERE slug = ?1').bind(n.slug),
+    db.prepare('DELETE FROM neg_armado WHERE negocio_id = ?1').bind(n.id),
     db.prepare('DELETE FROM negocio WHERE id = ?1').bind(n.id),
   ]);
   return { phone_number_id: n.phone_number_id, libre_at: n.phone_number_id ? ahora + REPOSO_MS : null };
@@ -528,17 +545,19 @@ export async function guardarNegocio(env, b, numeroCruztrd) {
   const previo = await db.prepare('SELECT phone_number_id FROM negocio n WHERE slug = ?1 AND phone_number_id IS NOT NULL AND EXISTS (SELECT 1 FROM neg_conv WHERE negocio_id = n.id)').bind(n.slug).first();
   if (previo && previo.phone_number_id !== n.phone_number_id) return { error: 'este negocio ya atiende clientes con su número: no se le puede quitar ni cambiar sin cancelarlo' };
   if (rep) return { error: 'ese número está en reposo y se puede asignar desde el ' + fechaEC(rep.libre_at) };
+  // El dueño también cambia su ficha (armar-crm.js): lo que no viene en la petición se conserva.
   // sesion_ver empieza en el minuto del alta y no en 1: si se reutiliza el identificador de un negocio cancelado, las
   // cookies del anterior (valen 30 días) no abren el panel del nuevo.
   try {
     await db.prepare(`INSERT INTO negocio (slug, phone_number_id, telefono, nombre, logo_url, color, correo, brief, conocimiento, campos, catalogo, pago, estado, tope_ia_mes, creado_at, sesion_ver)
       VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?17)
       ON CONFLICT(slug) DO UPDATE SET phone_number_id = excluded.phone_number_id, telefono = excluded.telefono, nombre = excluded.nombre, logo_url = excluded.logo_url,
-        color = excluded.color, correo = excluded.correo, brief = excluded.brief, conocimiento = excluded.conocimiento, campos = excluded.campos, catalogo = excluded.catalogo,
-        pago = excluded.pago, estado = excluded.estado, tope_ia_mes = excluded.tope_ia_mes,
+        color = excluded.color, correo = excluded.correo, brief = excluded.brief,
+        conocimiento = CASE WHEN ?18 = 1 THEN excluded.conocimiento ELSE negocio.conocimiento END, campos = CASE WHEN ?19 = 1 THEN excluded.campos ELSE negocio.campos END,
+        catalogo = CASE WHEN ?20 = 1 THEN excluded.catalogo ELSE negocio.catalogo END, pago = CASE WHEN ?21 = 1 THEN excluded.pago ELSE negocio.pago END, estado = excluded.estado, tope_ia_mes = excluded.tope_ia_mes,
         sesion_ver = negocio.sesion_ver + CASE WHEN excluded.correo <> negocio.correo OR ?16 = 1 THEN 1 ELSE 0 END,
         cancelado_at = NULL`)
-      .bind(n.slug, n.phone_number_id, n.telefono, n.nombre, n.logo_url, n.color, n.correo, n.brief, n.conocimiento, n.campos, n.catalogo, n.pago, n.estado, n.tope_ia_mes, ahora, b && b.cerrar_sesiones ? 1 : 0, Math.floor(ahora / 60000)).run(); // cambiar el correo o pedirlo cierra las sesiones abiertas
+      .bind(n.slug, n.phone_number_id, n.telefono, n.nombre, n.logo_url, n.color, n.correo, n.brief, n.conocimiento, n.campos, n.catalogo, n.pago, n.estado, n.tope_ia_mes, ahora, b && b.cerrar_sesiones ? 1 : 0, Math.floor(ahora / 60000), ...['conocimiento', 'campos', 'catalogo', 'pago'].map((k) => (b[k] === undefined ? 0 : 1))).run(); // cambiar el correo o pedirlo cierra las sesiones abiertas
   } catch (e) {
     if (/UNIQUE/i.test(String(e.message)) && /phone_number_id/i.test(String(e.message))) return { error: 'ese número ya está asignado a otro negocio' };
     throw e;

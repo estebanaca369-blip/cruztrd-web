@@ -53,8 +53,23 @@ main{display:grid;grid-template-columns:minmax(260px,360px) 1fr;gap:0;border-top
 .acciones{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
 table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--mut);font-weight:500;font-size:13px}
 td select{padding:5px 8px;border:1px solid var(--line);border-radius:8px}
+.armar{display:grid;grid-template-columns:minmax(300px,1fr) minmax(300px,1fr);background:var(--panel);border-top:1px solid var(--line)}
+.armar h2{font-size:17px;margin:0}.armar .sub{color:var(--mut);font-size:13.5px;margin:4px 0}
+.charla{padding:16px 18px;border-right:1px solid var(--line)}.charla .burbujas{max-height:46vh;overflow:auto}
+.vista{padding:16px 18px;display:flex;flex-direction:column;gap:16px}
+.vista h3{font-size:13px;font-weight:500;color:var(--mut);margin:0 0 6px}
+.vista .texto{white-space:pre-wrap;margin:0;overflow-wrap:anywhere}.vista summary{cursor:pointer;color:var(--mut);font-size:13.5px;margin-top:4px}.vista .nada{color:var(--mut);margin:0}
+.fichas{display:flex;flex-wrap:wrap;gap:6px;list-style:none;margin:0;padding:0}
+.fichas li{border:1px solid var(--line);border-radius:8px;padding:4px 10px}
+.marca{font-size:12px;font-weight:600;color:#1E4D3B;margin-left:6px}
+.quita{color:var(--mut)}.quita>span:first-child{text-decoration:line-through}.quita .marca{color:var(--rojo)}
+.vista td:last-child,.vista th:last-child{text-align:right;white-space:nowrap}
+.activar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px;border-radius:10px;background:#EEF6F2}
+.activar p{margin:0;flex:1 1 200px;color:#1E4D3B}
+.revisar{display:none}
+.boton:disabled{opacity:.55;cursor:default}
 .pie{color:var(--mut);font-size:12px;text-align:center;padding:18px}
-@media (max-width:760px){main{grid-template-columns:1fr}.lista{max-height:none;border-right:0}}
+@media (max-width:760px){main{grid-template-columns:1fr}.lista{max-height:none;border-right:0}.armar{grid-template-columns:1fr}.revisar{display:block;width:100%}.charla{border-right:0;border-bottom:1px solid var(--line)}}
 .visualmente-oculto{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 :focus-visible{outline:2px solid var(--acento);outline-offset:2px}
 </style>
@@ -79,13 +94,14 @@ td select{padding:5px 8px;border:1px solid var(--line);border-radius:8px}
   </header>
   <section class="cifras" aria-label="Este mes">
     <div class="cifra atencion"><div class="l">Esperan tu respuesta</div><div class="v" id="kEsperan">0</div></div>
-    <div class="cifra"><div class="l">Pedidos este mes</div><div class="v" id="kPedidos">0</div></div>
-    <div class="cifra"><div class="l">Ventas este mes</div><div class="v" id="kVentas">$0</div></div>
+    <div class="cifra" data-modulo="pedidos"><div class="l">Pedidos este mes</div><div class="v" id="kPedidos">0</div></div>
+    <div class="cifra" data-modulo="pedidos"><div class="l">Ventas este mes</div><div class="v" id="kVentas">$0</div></div>
     <div class="cifra"><div class="l">Contactos</div><div class="v" id="kContactos">0</div></div>
   </section>
   <nav aria-label="Secciones">
     <button type="button" data-tab="contactos" aria-pressed="true">Conversaciones</button>
-    <button type="button" data-tab="pedidos" aria-pressed="false">Pedidos</button>
+    <button type="button" data-tab="pedidos" data-modulo="pedidos" aria-pressed="false">Pedidos</button>
+    <button type="button" data-tab="armar" aria-pressed="false">Arma tu panel</button>
     <a class="descargar" href="/api/negocio?vista=descargar">Descargar contactos y pedidos (Excel)</a>
   </nav>
   <main id="tabContactos">
@@ -95,8 +111,23 @@ td select{padding:5px 8px;border:1px solid var(--line);border-radius:8px}
   <section id="tabPedidos" class="detalle" style="background:var(--panel);border-top:1px solid var(--line)" hidden>
     <table><thead><tr><th>#</th><th>Cliente</th><th>Pedido</th><th>Total</th><th>Nota</th><th>Estado</th></tr></thead><tbody id="tablaPedidos"></tbody></table>
   </section>
-  <div class="pie">Línea IA de CruzTRD · Los precios que da la IA salen solo de tu catálogo.</div>
+  <section id="tabArmar" class="armar" hidden>
+    <div class="charla">
+      <h2>Dile a la IA cómo lo quieres</h2>
+      <p class="sub">Cuéntale qué vendes y qué quieres saber de tus clientes. Nada cambia hasta que toques «Activar».</p>
+      <div class="burbujas" id="charla" aria-live="polite"></div>
+      <button class="boton sec revisar" id="irVista" type="button" hidden>Ver cómo quedaría y activar</button>
+      <form class="responder" id="formArmar">
+        <textarea id="textoArmar" maxlength="6000" aria-label="Qué quieres en tu panel" placeholder="Ejemplo: vendo tortas, quiero saber la fecha de entrega y el sabor"></textarea>
+        <button class="boton" type="submit" id="enviarArmar">Enviar</button>
+      </form>
+      <div id="avisoArmar" class="aviso error" role="alert" hidden></div>
+      <p class="sub" id="quedanArmar"></p>
+    </div>
+    <div class="vista" id="vistaArmar"></div>
+  </section>
+  <div class="pie">Línea IA de CruzTRD · Los precios que da la IA salen solo de tu catálogo y de lo que escribiste de tu negocio.</div>
 </div>
-<script src="/assets/negocio.js?v=2"></script>
+<script src="/assets/negocio.js?v=3"></script>
 </body>
 </html>
