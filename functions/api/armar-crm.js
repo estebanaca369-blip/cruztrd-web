@@ -97,7 +97,12 @@ export function aplicar(vigente, p, fuente) {
     for (const x of p.campos) {
       const nombre = String((x && x.nombre) || '').trim().slice(0, 60); if (!nombre) continue;
       if (PROHIBIDO.test(nombre)) { notas.push(`No agregué «${nombre}»: por WhatsApp no se piden claves ni datos de tarjetas.`); continue; }
-      if (!limpio(nombre)) { notas.push(`No agregué «${nombre}»: tiene un número o una promoción que no me escribiste.`); continue; }
+      if (!limpio(nombre)) {
+        notas.push(`No agregué «${nombre}»: tiene un número o una promoción que no me escribiste.`);
+        const previo = vigente.campos.find((v) => v.clave === x.clave);     // si era un cambio de nombre, el campo se queda como estaba
+        if (previo && !deseados.some((v) => igual(v.nombre, previo.nombre))) deseados.push({ ...previo });
+        continue;
+      }
       if (!deseados.some((v) => igual(v.nombre, nombre))) deseados.push({ clave: x.clave, nombre });
     }
     // Un campo que ya existe conserva su clave (así no se pierden los datos guardados) y uno nuevo nunca toma una ajena.

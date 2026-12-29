@@ -212,3 +212,9 @@ test('la corrección se suma a lo que sí valía; un campo «Constructor» no gu
   const { propuesta: v } = await verArmado(env, n);
   assert.deepEqual([v.catalogo.length, v.campos[0].clave, v.conocimiento], [1, 'constructor_dato', 'Hacemos envíos.']);
 });
+
+test('un cambio de nombre rechazado deja el campo como estaba, con su clave', () => {
+  const vig = { campos: [{ clave: 'fecha', nombre: 'Fecha de entrega' }], catalogo: [], conocimiento: '', pago: '', pedidos: true };
+  const r = aplicar(vig, { campos: [{ clave: 'fecha', nombre: 'Fecha de entrega (24 h antes)' }, { nombre: 'Sabor' }] }, 'agrega sabor');
+  assert.deepEqual(r.config.campos, [{ clave: 'fecha', nombre: 'Fecha de entrega' }, { clave: 'sabor', nombre: 'Sabor' }]);
+});
