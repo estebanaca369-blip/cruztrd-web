@@ -56,9 +56,9 @@ async function entrar(env, b) {
   const slug = String(b.n || ''), vence = String(b.v || ''), t = String(b.t || '');
   const malo = J({ error: 'Ese enlace ya se usó o venció. Pide uno nuevo.' }, 400);
   if (!/^[a-z0-9-]{3,40}$/.test(slug) || !/^\d{10,14}$/.test(vence) || !/^[0-9a-f]{64}$/.test(t) || Number(vence) < Date.now()) return malo;
-  const esperada = await firmar(env, 'enlace', slug, vence);
-  if (!esperada || !iguales(esperada, t)) return malo;
   const n = await negocioDe(env, slug); if (!n) return malo;
+  const esperada = await firmar(env, 'enlace', slug, vence, String(n.sesion_ver));   // como la cookie: no sirve para otro dueño
+  if (!esperada || !iguales(esperada, t)) return malo;
   const usado = await env.WA_DB.prepare('INSERT OR IGNORE INTO neg_enlace (firma, usado_at) VALUES (?1, ?2)').bind(t, Date.now()).run();   // una sola vez
   if (!(usado.meta && usado.meta.changes)) return malo;
   return J({ ok: true }, 200, { 'set-cookie': await cookieSesion(env, slug, n.sesion_ver) });
@@ -76,7 +76,7 @@ async function pedirEnlace(env, request, b) {
   await env.WA_DB.batch([env.WA_DB.prepare('DELETE FROM neg_acceso WHERE pedido_at < ?1').bind(viejo), env.WA_DB.prepare('DELETE FROM neg_enlace WHERE usado_at < ?1').bind(viejo)]);
   const vence = String(Date.now() + ENLACE_MS);
   const url = new URL('/api/negocio', request.url);
-  url.searchParams.set('vista', 'entrar'); url.searchParams.set('n', slug); url.searchParams.set('v', vence); url.searchParams.set('t', await firmar(env, 'enlace', slug, vence));
+  url.searchParams.set('vista', 'entrar'); url.searchParams.set('n', slug); url.searchParams.set('v', vence); url.searchParams.set('t', await firmar(env, 'enlace', slug, vence, String(n.sesion_ver)));
   if (env.RESEND_API_KEY) {
     try {
       await fetch('https://api.resend.com/emails', { method: 'POST', headers: { authorization: 'Bearer ' + env.RESEND_API_KEY, 'content-type': 'application/json' },

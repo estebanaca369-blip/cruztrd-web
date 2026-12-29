@@ -402,9 +402,52 @@ test('equipo: cancelar pide sesión de Access y el nombre exacto; la lista muest
     assert.equal((await pedir({ accion: 'cancelar_negocio', slug: 'dulce', confirmar: 'dulce' })).status, 400);
     assert.equal((await pedir({ accion: 'cancelar_negocio', slug: 'nadie', confirmar: 'x' })).status, 404);
     assert.equal((await pedir()).negocios.length, 1);
-    assert.equal((await pedir({ accion: 'cancelar_negocio', slug: 'dulce', confirmar: 'Dulce Hogar' })).status, 200);
+    assert.equal((await pedir({ accion: 'cancelar_negocio', slug: 'dulce', confirmar: ' Dulce  Hogar ' })).status, 200);
     const l = await pedir(); assert.equal(l.negocios.length, 0); assert.equal(l.reposo[0].nombre, 'Dulce Hogar');
   } finally { globalThis.fetch = original; }
   const ev = await env.WA_DB.prepare('SELECT tipo, detalle FROM wa_evento').first();
   assert.equal(ev.tipo, 'negocio_cancelado'); assert.ok(!ev.detalle.includes('Dulce'));
+});
+
+test('un número que ya usaron clientes no se quita ni se cambia sin cancelar; uno sin uso sí', async () => {
+  const env = await preparar();
+  const ficha = (pnid) => ({ slug: 'dulce', nombre: 'Dulce Hogar', correo: 'duena@ejemplo.com', phone_number_id: pnid, catalogo: CAT });
+  assert.equal((await guardarNegocio(env, ficha('223'), '111')).ok, true);
+  assert.equal((await guardarNegocio(env, ficha('222'), '111')).ok, true);
+  const red = simularRed([responde()]); try { await procesar(env, msg()); } finally { red.restaurar(); }
+  for (const p of ['333', null]) assert.match((await guardarNegocio(env, ficha(p), '111')).error, /sin cancelarlo/);
+  assert.equal((await guardarNegocio(env, ficha('222'), '111')).ok, true);
+});
+
+test('cancelar mientras se baja el audio: llega el aviso de reposo, no una respuesta del negocio', async () => {
+  const env = await preparar(); const red = simularRed([]); const simulada = globalThis.fetch;
+  globalThis.fetch = async (u, op) => { if (String(u).endsWith('/m1')) { await cancelarNegocio(env, 'dulce'); return new Response('{}', { status: 500 }); } return simulada(u, op); };
+  try { await procesar(env, msg({ tipo: 'audio', texto: null, mediaId: 'm1' })); } finally { red.restaurar(); }
+  assert.deepEqual(red.enviados.map((e) => e.b.text.body), ['Este número ya no atiende a Dulce Hogar.']);
+});
+
+test('cancelar mientras falla el envío: el dueño anterior no recibe datos del cliente por correo', async () => {
+  const env = await preparar();
+  const red = simularRed([{ content: [{ type: 'tool_use', id: 'b', name: 'responder', input: { texto: 'ya te atienden', etapa: 'nuevo', derivar: true } }] }]);
+  const simulada = globalThis.fetch;
+  globalThis.fetch = async (u, op) => { if (op && op.body && JSON.parse(op.body).type === 'text') { await cancelarNegocio(env, 'dulce'); return new Response('{}', { status: 500 }); } return simulada(u, op); };
+  try { await procesar(env, msg()); } finally { red.restaurar(); }
+  assert.equal(red.correos.length, 0);
+});
+
+test('reposo vencido: el nombre se borra con el tráfico de cualquier número alquilado', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2027, 0, 5, 15) });
+  const env = await preparar(); await guardarNegocio(env, { slug: 'otro', nombre: 'Otro', correo: 'o@e.com', phone_number_id: '333' }, '111');
+  await cancelarNegocio(env, 'dulce'); t.mock.timers.setTime(Date.now() + REPOSO_MS);
+  const red = simularRed([responde()]); try { await procesar(env, msg({ phoneNumberId: '333' })); } finally { red.restaurar(); }
+  assert.ok(!volcado(env.WA_DB).includes('Dulce'));
+});
+
+test('enlace de entrada del dueño anterior no abre el panel de quien reutiliza el identificador', async () => {
+  const env = await preparar(); const red = simularRed([]);
+  try { await panel.onRequestPost({ request: req('/api/negocio', { metodo: 'POST', cuerpo: { accion: 'enlace', n: 'dulce' } }), env }); } finally { red.restaurar(); }
+  const q = new URL(/https:\S+/.exec(red.correos[0].text)[0]).searchParams;
+  await cancelarNegocio(env, 'dulce'); await guardarNegocio(env, { slug: 'dulce', nombre: 'Pizza', correo: 'p@e.com' }, '111');
+  const r = await panel.onRequestPost({ request: req('/api/negocio', { metodo: 'POST', cuerpo: { accion: 'entrar', n: q.get('n'), v: q.get('v'), t: q.get('t') } }), env });
+  assert.equal(r.status, 400);
 });

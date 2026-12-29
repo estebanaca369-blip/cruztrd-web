@@ -219,6 +219,7 @@ function inicioDeMes(ahora = Date.now()) { const d = new Date(ahora - 5 * 3600 *
 
 async function avisar(env, negocio, asunto, texto) {
   if (!env.RESEND_API_KEY || !negocio.correo) return;
+  if (!(await env.WA_DB.prepare('SELECT 1 AS si FROM negocio WHERE id = ?1').bind(negocio.id).first())) return; // ya canceló: no se le mandan datos de clientes
   const de = 'Línea IA de CruzTRD <' + (env.CONTACT_FROM || 'no-reply@contacto.cruztrd.com') + '>';
   try {
     await fetch('https://api.resend.com/emails', { method: 'POST', headers: { authorization: 'Bearer ' + env.RESEND_API_KEY, 'content-type': 'application/json' },
@@ -282,7 +283,7 @@ const PASAMOS = (n) => `Gracias por escribirnos. Te va a responder una persona d
 
 export async function procesarNegocio(env, m) {
   const db = env.WA_DB;
-  await asegurarEsquema(db);
+  await asegurarEsquema(db); await limpiarReposos(db);
   const negocio = await db.prepare('SELECT * FROM negocio WHERE phone_number_id = ?1').bind(String(m.phoneNumberId)).first();
   if (!negocio) return responderReposo(env, m);             // en reposo avisa que ya no atiende; sin asignar, no contesta
   if (negocio.estado === 'cancelado') return;
@@ -316,6 +317,10 @@ export async function procesarNegocio(env, m) {
   }
   if (m.tipo === 'imagen' && m.mediaId) { try { const { buf, mime } = await bajarMedia(env, m.mediaId, IMG_MAX); if (/^image\/(jpeg|png|webp|gif)$/.test(mime)) imagen = { mime, data: b64(buf) }; } catch (e) {} }
 
+  // Bajar archivos y pensar la respuesta toma segundos: si en ese rato el negocio se canceló, ya no se habla en su nombre.
+  const cancelado = async () => !(await db.prepare('SELECT 1 AS si FROM neg_conv WHERE id = ?1').bind(conv.id).first());
+  if (await cancelado()) return responderReposo(env, m);
+
   if (m.tipo === 'audio' && !texto) { await responderNeg(env, negocio, conv, 'No pude escuchar bien tu nota de voz. ¿Me la escribes, por favor?', []); return; }
   if (['documento', 'video', 'ubicacion', 'otro'].includes(m.tipo) && !texto) { await responderNeg(env, negocio, conv, 'Por ahora leo textos, notas de voz e imágenes. ¿Me cuentas por escrito qué necesitas?', []); return; }
 
@@ -335,8 +340,7 @@ export async function procesarNegocio(env, m) {
   try { r = await decidirNegocio(env, negocio, msgs, guardarPedido); }
   catch (e) { r = { texto: PASAMOS(negocio), derivar: true, motivo: 'error de la IA', etapa: conv.etapa }; }
 
-  // La IA tarda segundos: si en ese rato el negocio se canceló, ya no se habla en su nombre.
-  if (!(await db.prepare('SELECT 1 AS si FROM neg_conv WHERE id = ?1').bind(conv.id).first())) return responderReposo(env, m);
+  if (await cancelado()) return responderReposo(env, m);
 
   // 4) Ningún monto que no salga de la ficha o del cálculo de este turno.
   const revision = textoSeguro(r.texto, negocio, nuevosPedidos.map((p) => p.calc));
@@ -401,7 +405,6 @@ async function huella(env, m) {
 
 async function responderReposo(env, m) {
   const db = env.WA_DB, pnid = String(m.phoneNumberId), ahora = Date.now();
-  await limpiarReposos(db, ahora);
   const rep = await db.prepare('SELECT nombre FROM neg_reposo WHERE phone_number_id = ?1').bind(pnid).first();
   if (!rep) return;
   const quien = await huella(env, m);
@@ -416,11 +419,12 @@ const fechaEC = (t) => new Date(t).toLocaleString('es-EC', { timeZone: 'America/
 
 // ── Alta y cambios de un negocio (los usa el panel del equipo de CruzTRD) ───────────────────────
 const ESTADOS_NEG = ['piloto', 'activo', 'pausado'];
+export const nombreLimpio = (t) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, 80).trim();
 export function validarNegocio(b) {
   const e = [];
   const slug = String(b.slug || '').trim().toLowerCase();
   if (!/^[a-z0-9-]{3,40}$/.test(slug)) e.push('el identificador va en minúsculas, números o guiones (3 a 40)');
-  const nombre = String(b.nombre || '').trim().slice(0, 80); if (!nombre) e.push('falta el nombre');
+  const nombre = nombreLimpio(b.nombre); if (!nombre) e.push('falta el nombre');
   const correo = String(b.correo || '').trim().toLowerCase(); if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(correo)) e.push('el correo no es válido');
   const pnid = b.phone_number_id == null || b.phone_number_id === '' ? null : String(b.phone_number_id).trim();
   if (pnid && !/^\d{1,25}$/.test(pnid)) e.push('el número de Meta (phone_number_id) son solo dígitos');
@@ -442,6 +446,9 @@ export async function guardarNegocio(env, b, numeroCruztrd) {
   const ahora = Date.now();
   await limpiarReposos(db, ahora);
   const rep = n.phone_number_id && await db.prepare('SELECT libre_at FROM neg_reposo WHERE phone_number_id = ?1').bind(n.phone_number_id).first();
+  // Un número que ya usaron clientes solo se suelta cancelando; si no, pasaría a otro negocio sin reposo.
+  const previo = await db.prepare('SELECT phone_number_id FROM negocio n WHERE slug = ?1 AND phone_number_id IS NOT NULL AND EXISTS (SELECT 1 FROM neg_conv WHERE negocio_id = n.id)').bind(n.slug).first();
+  if (previo && previo.phone_number_id !== n.phone_number_id) return { error: 'este negocio ya atiende clientes con su número: no se le puede quitar ni cambiar sin cancelarlo' };
   if (rep) return { error: 'ese número está en reposo y se puede asignar desde el ' + fechaEC(rep.libre_at) };
   // sesion_ver empieza en el minuto del alta y no en 1: si se reutiliza el identificador de un negocio cancelado, las
   // cookies del anterior (valen 30 días) no abren el panel del nuevo.

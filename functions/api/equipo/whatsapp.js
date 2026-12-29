@@ -3,7 +3,7 @@
 // Protegida dos veces: Cloudflare Access delante (solo correos del equipo) y, además, aquí se verifica la firma
 // del token de Access (RS256, audiencia y vencimiento) y que el correo esté en EQUIPO_CORREOS.
 import { enviarTexto, taparClaves } from '../whatsapp.js';
-import { guardarNegocio, listaNegocios, cancelarNegocio, numerosEnReposo } from '../whatsapp-negocio.js';
+import { guardarNegocio, listaNegocios, cancelarNegocio, numerosEnReposo, nombreLimpio } from '../whatsapp-negocio.js';
 
 const VENTANA_MS = 24 * 3600 * 1000;
 const ETAPAS = ['nuevo', 'calificado', 'cotizado', 'reunion', 'cliente', 'descartado'];
@@ -132,7 +132,7 @@ export async function onRequestPost({ request, env }) {
   if (b.accion === 'cancelar_negocio') {   // borra los datos del negocio: no se puede deshacer
     const n = await env.WA_DB.prepare('SELECT nombre FROM negocio WHERE slug = ?1').bind(String(b.slug || '')).first();
     if (!n) return J({ error: 'ese negocio no existe' }, 404);
-    if (String(b.confirmar || '').trim() !== n.nombre) return J({ error: 'Escribe el nombre del negocio tal como aparece para confirmar.' }, 400);
+    if (nombreLimpio(b.confirmar) !== nombreLimpio(n.nombre)) return J({ error: 'Escribe el nombre del negocio tal como aparece para confirmar.' }, 400);
     const r = await cancelarNegocio(env, b.slug); if (!r) return J({ error: 'ese negocio no existe' }, 404);
     try { await env.WA_DB.prepare('INSERT INTO wa_evento (conv_id, tipo, detalle, creado_at) VALUES (NULL, ?1, ?2, ?3)').bind('negocio_cancelado', 'número ' + (r.phone_number_id || '(sin asignar)') + ' · ' + yo, Date.now()).run(); } catch (e) {}
     return J({ ok: true, ...r });
