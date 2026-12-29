@@ -294,3 +294,17 @@ test('panel: cada negocio ve y cambia solo lo suyo; responde desde su número', 
   await panel.onRequestPost({ request: req('/api/negocio', { metodo: 'POST', cookie: ck, cuerpo: { accion: 'devolver_ia', id: lista.contactos[0].id } }), env });
   assert.equal((await env.WA_DB.prepare('SELECT estado FROM neg_conv WHERE id = ?1').bind(lista.contactos[0].id).first()).estado, 'ia');
 });
+
+import * as linea from '../functions/api/linea-ia.js';
+test('formulario de la Línea IA: valida, tapa claves, guarda y respeta el origen', async () => {
+  const env = await preparar();
+  const ok = { negocio: 'Dulce', nombre: 'Ana', correo: 'ana@e.com', celular: '0999999999', vendes: 'Tortas a $18,50 y cupcakes a $2; mi clave es abc123' };
+  const mal = await linea.onRequestPost({ request: req('/api/linea-ia', { metodo: 'POST', cuerpo: { ...ok, correo: 'x' } }), env });
+  assert.equal(mal.status, 400);
+  assert.equal((await linea.onRequestPost({ request: req('/api/linea-ia', { metodo: 'POST', origen: 'https://malo.com', cuerpo: ok }), env })).status, 403);
+  globalThis.caches = { default: { match: async () => null, put: async () => {} } };
+  const r = await linea.onRequestPost({ request: req('/api/linea-ia', { metodo: 'POST', cuerpo: ok }), env });
+  assert.equal(r.status, 200);
+  const s = await env.WA_DB.prepare('SELECT * FROM neg_solicitud').first();
+  assert.equal(s.negocio, 'Dulce'); assert.match(s.vendes, /\[clave tapada\]/);
+});
