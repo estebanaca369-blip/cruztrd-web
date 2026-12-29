@@ -39,7 +39,7 @@ export async function asegurarEsquema(db) {
 }
 
 // ── Ficha del negocio (puro) ────────────────────────────────────────────────────────────────────
-function json(t, porDefecto) { try { const v = JSON.parse(t || ''); return v == null ? porDefecto : v; } catch (e) { return porDefecto; } }
+export function json(t, porDefecto) { try { const v = JSON.parse(t || ''); return v == null ? porDefecto : v; } catch (e) { return porDefecto; } }
 
 export function leerCatalogo(texto) {
   const out = [];
