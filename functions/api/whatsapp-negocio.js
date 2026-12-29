@@ -7,7 +7,7 @@
 //   · La IA solo habla del negocio con lo que está en su ficha; si no lo sabe, lo pasa a una persona del negocio.
 //   · Tope de respuestas de la IA por mes y por negocio (tope_ia_mes): el servicio cuesta $19,99 y la IA no puede
 //     costar más que eso.
-import { enviarTexto, marcarLeido, bajarMedia, transcribir, b64, taparClaves, botonesValidos, historialParaIA } from './whatsapp.js';
+import { enviarTexto, marcarLeido, bajarMedia, transcribir, b64, taparClaves, botonesValidos, historialParaIA, hex } from './whatsapp.js';
 
 const AV = '2023-06-01';
 const MODELO = (env) => (env && env.NEG_MODELO) || 'claude-haiku-5-5';
@@ -32,6 +32,8 @@ export async function asegurarEsquema(db) {
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_neg_pedido ON neg_pedido (negocio_id, creado_at DESC)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS neg_acceso (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL, pedido_at INTEGER NOT NULL)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS neg_enlace (firma TEXT PRIMARY KEY, usado_at INTEGER NOT NULL)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS neg_reposo (phone_number_id TEXT PRIMARY KEY, telefono TEXT, nombre TEXT NOT NULL, cancelado_at INTEGER NOT NULL, libre_at INTEGER NOT NULL)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS neg_reposo_aviso (phone_number_id TEXT NOT NULL, quien TEXT NOT NULL, avisado_at INTEGER NOT NULL, PRIMARY KEY (phone_number_id, quien))`),
   ]);
   ESQUEMA_OK.add(db);
 }
@@ -217,6 +219,7 @@ function inicioDeMes(ahora = Date.now()) { const d = new Date(ahora - 5 * 3600 *
 
 async function avisar(env, negocio, asunto, texto) {
   if (!env.RESEND_API_KEY || !negocio.correo) return;
+  if (!(await env.WA_DB.prepare('SELECT 1 AS si FROM negocio WHERE id = ?1').bind(negocio.id).first())) return; // ya canceló: no se le mandan datos de clientes
   const de = 'Línea IA de CruzTRD <' + (env.CONTACT_FROM || 'no-reply@contacto.cruztrd.com') + '>';
   try {
     await fetch('https://api.resend.com/emails', { method: 'POST', headers: { authorization: 'Bearer ' + env.RESEND_API_KEY, 'content-type': 'application/json' },
@@ -280,9 +283,10 @@ const PASAMOS = (n) => `Gracias por escribirnos. Te va a responder una persona d
 
 export async function procesarNegocio(env, m) {
   const db = env.WA_DB;
-  await asegurarEsquema(db);
+  await asegurarEsquema(db); await limpiarReposos(db);
   const negocio = await db.prepare('SELECT * FROM negocio WHERE phone_number_id = ?1').bind(String(m.phoneNumberId)).first();
-  if (!negocio || negocio.estado === 'cancelado') return;   // número sin asignar o ya devuelto: no se contesta
+  if (!negocio) return responderReposo(env, m);             // en reposo avisa que ya no atiende; sin asignar, no contesta
+  if (negocio.estado === 'cancelado') return;
 
   const ahora = Date.now();
   await db.prepare(`INSERT INTO neg_conv (negocio_id, wa_id, nombre_perfil, creada_at) VALUES (?1, ?2, ?3, ?4)
@@ -313,6 +317,10 @@ export async function procesarNegocio(env, m) {
   }
   if (m.tipo === 'imagen' && m.mediaId) { try { const { buf, mime } = await bajarMedia(env, m.mediaId, IMG_MAX); if (/^image\/(jpeg|png|webp|gif)$/.test(mime)) imagen = { mime, data: b64(buf) }; } catch (e) {} }
 
+  // Bajar archivos y pensar la respuesta toma segundos: si en ese rato el negocio se canceló, ya no se habla en su nombre.
+  const cancelado = async () => !(await db.prepare('SELECT 1 AS si FROM neg_conv WHERE id = ?1').bind(conv.id).first());
+  if (await cancelado()) return responderReposo(env, m);
+
   if (m.tipo === 'audio' && !texto) { await responderNeg(env, negocio, conv, 'No pude escuchar bien tu nota de voz. ¿Me la escribes, por favor?', []); return; }
   if (['documento', 'video', 'ubicacion', 'otro'].includes(m.tipo) && !texto) { await responderNeg(env, negocio, conv, 'Por ahora leo textos, notas de voz e imágenes. ¿Me cuentas por escrito qué necesitas?', []); return; }
 
@@ -322,14 +330,17 @@ export async function procesarNegocio(env, m) {
 
   const nuevosPedidos = [];
   const guardarPedido = async (calc, nota) => {
-    const r = await db.prepare('INSERT INTO neg_pedido (negocio_id, conv_id, items, total_cent, nota, creado_at) VALUES (?1,?2,?3,?4,?5,?6) RETURNING id')
+    const r = await db.prepare('INSERT INTO neg_pedido (negocio_id, conv_id, items, total_cent, nota, creado_at) SELECT ?1,?2,?3,?4,?5,?6 WHERE EXISTS (SELECT 1 FROM neg_conv WHERE id = ?2) RETURNING id')
       .bind(negocio.id, conv.id, JSON.stringify(calc.lineas), calc.total_cent, nota ? taparClaves(String(nota)).slice(0, 500) : null, Date.now()).first();
+    if (!r) throw new Error('el negocio se canceló');       // no dejar un pedido de un negocio que ya se borró
     nuevosPedidos.push({ id: r.id, calc, nota });
     return r.id;
   };
   let r;
   try { r = await decidirNegocio(env, negocio, msgs, guardarPedido); }
   catch (e) { r = { texto: PASAMOS(negocio), derivar: true, motivo: 'error de la IA', etapa: conv.etapa }; }
+
+  if (await cancelado()) return responderReposo(env, m);
 
   // 4) Ningún monto que no salga de la ficha o del cálculo de este turno.
   const revision = textoSeguro(r.texto, negocio, nuevosPedidos.map((p) => p.calc));
@@ -348,16 +359,76 @@ export async function procesarNegocio(env, m) {
   if (r.derivar) await derivar(env, negocio, { ...conv, nombre: conv.nombre || r.nombre }, r.motivo, r.resumen);
 }
 
+// ── Cancelación, reposo y reciclaje del número ──────────────────────────────────────────────────
+// Al cancelar se borra el negocio con todo lo suyo en ese momento. Del negocio solo queda el nombre, en neg_reposo, para
+// contestar «Este número ya no atiende a…» durante 15 días. Desde el día 16 esa fila también se borra y el número se
+// puede asignar a otro negocio, que empieza sin nada del anterior.
+export const REPOSO_MS = 15 * 24 * 3600 * 1000;
+const AVISO_REPOSO_MS = 24 * 3600 * 1000;    // a cada persona se le contesta una vez al día (y dos bots no se quedan hablando)
+
+// Pages no tiene tareas programadas: los reposos vencidos se borran en cada mensaje, alta o consulta del equipo.
+async function limpiarReposos(db, ahora = Date.now()) {
+  await db.batch([
+    db.prepare('DELETE FROM neg_reposo_aviso WHERE phone_number_id IN (SELECT phone_number_id FROM neg_reposo WHERE libre_at <= ?1)').bind(ahora),
+    db.prepare('DELETE FROM neg_reposo WHERE libre_at <= ?1').bind(ahora),
+  ]);
+}
+
+// Devuelve null si el negocio no existe. No se puede deshacer.
+export async function cancelarNegocio(env, slug) {
+  const db = env.WA_DB; await asegurarEsquema(db);
+  const n = await db.prepare('SELECT id, slug, phone_number_id FROM negocio WHERE slug = ?1').bind(String(slug || '')).first();
+  if (!n) return null;
+  const ahora = Date.now();
+  await db.batch([   // todo o nada
+    db.prepare('INSERT INTO neg_reposo (phone_number_id, telefono, nombre, cancelado_at, libre_at) SELECT phone_number_id, telefono, nombre, ?2, ?3 FROM negocio WHERE id = ?1 AND phone_number_id IS NOT NULL').bind(n.id, ahora, ahora + REPOSO_MS),
+    db.prepare('DELETE FROM neg_msg WHERE negocio_id = ?1').bind(n.id),
+    db.prepare('DELETE FROM neg_pedido WHERE negocio_id = ?1').bind(n.id),
+    db.prepare('DELETE FROM neg_conv WHERE negocio_id = ?1').bind(n.id),
+    db.prepare('DELETE FROM neg_acceso WHERE slug = ?1').bind(n.slug),
+    db.prepare('DELETE FROM negocio WHERE id = ?1').bind(n.id),
+  ]);
+  return { phone_number_id: n.phone_number_id, libre_at: n.phone_number_id ? ahora + REPOSO_MS : null };
+}
+
+export async function numerosEnReposo(env) {
+  const db = env.WA_DB; await asegurarEsquema(db); await limpiarReposos(db);
+  return (await db.prepare('SELECT * FROM neg_reposo ORDER BY libre_at').all()).results;
+}
+
+// Quién escribió se guarda solo como huella (HMAC), para no repetirle el aviso; el mensaje no se guarda.
+async function huella(env, m) {
+  const te = new TextEncoder();
+  const k = await crypto.subtle.importKey('raw', te.encode(env.WA_APP_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return hex(await crypto.subtle.sign('HMAC', k, te.encode(['numero-en-reposo', m.phoneNumberId, m.waId].join('|'))));
+}
+
+async function responderReposo(env, m) {
+  const db = env.WA_DB, pnid = String(m.phoneNumberId), ahora = Date.now();
+  const rep = await db.prepare('SELECT nombre FROM neg_reposo WHERE phone_number_id = ?1').bind(pnid).first();
+  if (!rep) return;
+  const quien = await huella(env, m);
+  const r = await db.prepare(`INSERT INTO neg_reposo_aviso (phone_number_id, quien, avisado_at) VALUES (?1, ?2, ?3)
+    ON CONFLICT(phone_number_id, quien) DO UPDATE SET avisado_at = excluded.avisado_at WHERE neg_reposo_aviso.avisado_at <= ?4`).bind(pnid, quien, ahora, ahora - AVISO_REPOSO_MS).run();
+  if (!(r.meta && r.meta.changes)) return;                 // ya se le avisó hoy
+  try { await enviarTexto(env, m.waId, `Este número ya no atiende a ${rep.nombre}.`, [], pnid); }
+  catch (e) { await db.prepare('DELETE FROM neg_reposo_aviso WHERE phone_number_id = ?1 AND quien = ?2').bind(pnid, quien).run(); throw e; } // no salió: que lo reciba si vuelve a escribir
+}
+
+const fechaEC = (t) => new Date(t).toLocaleString('es-EC', { timeZone: 'America/Guayaquil', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+
 // ── Alta y cambios de un negocio (los usa el panel del equipo de CruzTRD) ───────────────────────
-const ESTADOS_NEG = ['piloto', 'activo', 'pausado', 'cancelado'];
+const ESTADOS_NEG = ['piloto', 'activo', 'pausado'];
+export const nombreLimpio = (t) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, 80).trim();
 export function validarNegocio(b) {
   const e = [];
   const slug = String(b.slug || '').trim().toLowerCase();
   if (!/^[a-z0-9-]{3,40}$/.test(slug)) e.push('el identificador va en minúsculas, números o guiones (3 a 40)');
-  const nombre = String(b.nombre || '').trim().slice(0, 80); if (!nombre) e.push('falta el nombre');
+  const nombre = nombreLimpio(b.nombre); if (!nombre) e.push('falta el nombre');
   const correo = String(b.correo || '').trim().toLowerCase(); if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(correo)) e.push('el correo no es válido');
   const pnid = b.phone_number_id == null || b.phone_number_id === '' ? null : String(b.phone_number_id).trim();
   if (pnid && !/^\d{1,25}$/.test(pnid)) e.push('el número de Meta (phone_number_id) son solo dígitos');
+  if (b.estado === 'cancelado') e.push('para cancelar un negocio usa «Cancelar»: borra sus datos y pone el número en reposo');
   const estado = ESTADOS_NEG.includes(b.estado) ? b.estado : 'piloto';
   const logo = b.logo_url ? String(b.logo_url).trim() : null; if (logo && !/^https:\/\/\S{4,400}$/.test(logo)) e.push('el logo debe ser un enlace https');
   const color = b.color ? String(b.color).trim() : null; if (color && !/^#[0-9a-fA-F]{6}$/.test(color)) e.push('el color va como #RRGGBB');
@@ -373,15 +444,23 @@ export async function guardarNegocio(env, b, numeroCruztrd) {
   if (n.phone_number_id && n.phone_number_id === String(numeroCruztrd)) errores.push('ese es el número de CruzTRD: no se alquila');
   if (errores.length) return { error: errores.join('; ') };
   const ahora = Date.now();
+  await limpiarReposos(db, ahora);
+  const rep = n.phone_number_id && await db.prepare('SELECT libre_at FROM neg_reposo WHERE phone_number_id = ?1').bind(n.phone_number_id).first();
+  // Un número que ya usaron clientes solo se suelta cancelando; si no, pasaría a otro negocio sin reposo.
+  const previo = await db.prepare('SELECT phone_number_id FROM negocio n WHERE slug = ?1 AND phone_number_id IS NOT NULL AND EXISTS (SELECT 1 FROM neg_conv WHERE negocio_id = n.id)').bind(n.slug).first();
+  if (previo && previo.phone_number_id !== n.phone_number_id) return { error: 'este negocio ya atiende clientes con su número: no se le puede quitar ni cambiar sin cancelarlo' };
+  if (rep) return { error: 'ese número está en reposo y se puede asignar desde el ' + fechaEC(rep.libre_at) };
+  // sesion_ver empieza en el minuto del alta y no en 1: si se reutiliza el identificador de un negocio cancelado, las
+  // cookies del anterior (valen 30 días) no abren el panel del nuevo.
   try {
-    await db.prepare(`INSERT INTO negocio (slug, phone_number_id, telefono, nombre, logo_url, color, correo, brief, conocimiento, campos, catalogo, pago, estado, tope_ia_mes, creado_at, cancelado_at)
-      VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15, CASE WHEN ?13 = 'cancelado' THEN ?15 END)
+    await db.prepare(`INSERT INTO negocio (slug, phone_number_id, telefono, nombre, logo_url, color, correo, brief, conocimiento, campos, catalogo, pago, estado, tope_ia_mes, creado_at, sesion_ver)
+      VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?17)
       ON CONFLICT(slug) DO UPDATE SET phone_number_id = excluded.phone_number_id, telefono = excluded.telefono, nombre = excluded.nombre, logo_url = excluded.logo_url,
         color = excluded.color, correo = excluded.correo, brief = excluded.brief, conocimiento = excluded.conocimiento, campos = excluded.campos, catalogo = excluded.catalogo,
         pago = excluded.pago, estado = excluded.estado, tope_ia_mes = excluded.tope_ia_mes,
         sesion_ver = negocio.sesion_ver + CASE WHEN excluded.correo <> negocio.correo OR ?16 = 1 THEN 1 ELSE 0 END,
-        cancelado_at = CASE WHEN excluded.estado = 'cancelado' THEN COALESCE(negocio.cancelado_at, ?15) ELSE NULL END`)
-      .bind(n.slug, n.phone_number_id, n.telefono, n.nombre, n.logo_url, n.color, n.correo, n.brief, n.conocimiento, n.campos, n.catalogo, n.pago, n.estado, n.tope_ia_mes, ahora, b && b.cerrar_sesiones ? 1 : 0).run(); // cambiar el correo o pedirlo cierra las sesiones abiertas
+        cancelado_at = NULL`)
+      .bind(n.slug, n.phone_number_id, n.telefono, n.nombre, n.logo_url, n.color, n.correo, n.brief, n.conocimiento, n.campos, n.catalogo, n.pago, n.estado, n.tope_ia_mes, ahora, b && b.cerrar_sesiones ? 1 : 0, Math.floor(ahora / 60000)).run(); // cambiar el correo o pedirlo cierra las sesiones abiertas
   } catch (e) {
     if (/UNIQUE/i.test(String(e.message)) && /phone_number_id/i.test(String(e.message))) return { error: 'ese número ya está asignado a otro negocio' };
     throw e;
